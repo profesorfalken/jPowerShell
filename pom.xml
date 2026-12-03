@@ -29,6 +29,8 @@
     
     <scm>
         <url>https://github.com/profesorfalken/jPowerShell.git</url>
+        <connection>scm:git:git://github.com/profesorfalken/jPowerShell.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/profesorfalken/jPowerShell.git</developerConnection>
     </scm>
     
     <build>
