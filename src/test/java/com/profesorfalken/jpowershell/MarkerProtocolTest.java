@@ -60,6 +60,7 @@ public class MarkerProtocolTest {
                 + "        marker=${marker%\\\"}\n"
                 + "        if [ \"$skip\" = \"1\" ]; then skip=0; else echo \"$marker\"; fi ;;\n"
                 + "    exit) exit 0 ;;\n"
+                + "    crlf) printf 'out\\r\\n\\r\\n' ;;\n"
                 + "    incompleto) skip=1 ;;\n"
                 + "    falla) echo boom; failed=1 ;;\n"
                 + "    nada) : ;;\n"
@@ -251,6 +252,17 @@ public class MarkerProtocolTest {
         } finally {
             Assert.assertTrue("Cannot delete the script", script.delete());
             Assert.assertTrue("Cannot delete the directory", directory.delete());
+        }
+    }
+
+    /**
+     * Windows line endings used to lose the last "\r\n" of the output when the status
+     * line was stripped, leaving an orphan "\r" behind.
+     */
+    @Test
+    public void testWindowsLineEndingsArePreserved() {
+        try (PowerShell powerShell = openSession(5000)) {
+            Assert.assertEquals("out", powerShell.executeCommand("crlf").getCommandOutput());
         }
     }
 }

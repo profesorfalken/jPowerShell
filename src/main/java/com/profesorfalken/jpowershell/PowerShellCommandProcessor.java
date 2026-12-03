@@ -147,21 +147,26 @@ class PowerShellCommandProcessor implements Callable<String> {
         }
 
         output = ANSI_ESCAPES.matcher(output).replaceAll("");
-        output = output.replaceAll("[\\r\\n]+$", "");
 
         if (this.expectStatus) {
-            // The status is the last line printed before the marker
-            int lastBreak = output.lastIndexOf('\n');
-            String lastLine = (lastBreak >= 0) ? output.substring(lastBreak + 1) : output;
+            // The status is extracted before trimming: trimming first swallowed the last
+            // CRLF of the command and left an orphan "\r" with Windows line endings
+            int end = output.length();
+            while (end > 0 && (output.charAt(end - 1) == '\n' || output.charAt(end - 1) == '\r')) {
+                end--;
+            }
+
+            int lastBreak = output.lastIndexOf('\n', end - 1);
+            String lastLine = (lastBreak >= 0) ? output.substring(lastBreak + 1, end) : output.substring(0, end);
 
             if (lastLine.startsWith(STATUS_PREFIX)) {
                 this.lastCommandSucceeded = Boolean
                         .valueOf(lastLine.substring(STATUS_PREFIX.length()).trim());
-                return (lastBreak >= 0) ? output.substring(0, lastBreak) : "";
+                output = (lastBreak >= 0) ? output.substring(0, lastBreak) : "";
             }
         }
 
-        return output;
+        return output.replaceAll("[\\r\\n]+$", "");
     }
 
     /**
