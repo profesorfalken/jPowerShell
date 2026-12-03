@@ -192,15 +192,17 @@ public class PowerShell implements AutoCloseable {
      *
      * <p>
      * The response is delimited by a marker printed by PowerShell after the command, so
-     * the output is returned complete even when it arrives in several chunks.
+     * the output is returned complete even when it arrives in several chunks. Trailing
+     * blank lines are not part of the response and are discarded.
      * <p>
      * Calls are serialized: the session owns a single stdin/stdout pair, so two commands
      * running at the same time would interleave their output and markers.
      * <p>
      * When the command does not finish within the configured {@code maxWait}, the session
      * is left out of sync with the console: the response has {@code isTimeout()} set and
-     * the session is closed, so any later call throws {@link IllegalStateException}. Open
-     * a new session to continue.
+     * the session is invalidated, so any later call throws {@link IllegalStateException}.
+     * Call {@code close()} on it and open a new session to continue: without the
+     * {@code close()} the two threads of the session are left running.
      *
      * @param command the command to call. Ex: dir
      * @return PowerShellResponse the information returned by powerShell
