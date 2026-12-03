@@ -201,8 +201,7 @@ public class PowerShell implements AutoCloseable {
      * When the command does not finish within the configured {@code maxWait}, the session
      * is left out of sync with the console: the response has {@code isTimeout()} set and
      * the session is invalidated, so any later call throws {@link IllegalStateException}.
-     * Call {@code close()} on it and open a new session to continue: without the
-     * {@code close()} the two threads of the session are left running.
+     * Call {@code close()} to release its resources and open a new session to continue.
      *
      * @param command the command to call. Ex: dir
      * @return PowerShellResponse the information returned by powerShell
@@ -318,7 +317,7 @@ public class PowerShell implements AutoCloseable {
      * Indicates if the last executed command finished in error
      * <p>
      * The status is reported by PowerShell in the same response as the command, so this
-     * method does not start a new one. After a script it asks for the status explicitly.
+     * method does not start a new one, neither for commands nor for scripts.
      * <p>
      * A command that cannot be parsed is <b>not</b> reported here: PowerShell leaves
      * {@code $?} untouched when it cannot parse the command, so this method still returns

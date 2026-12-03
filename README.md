@@ -106,8 +106,8 @@ By default the environment variable _java.io.tmpdir_ will be used.
 
 When a command does not finish within `maxWait`, the response comes back with `isTimeout()` set
 and **the session is invalidated**: the console is left with output that would otherwise be read by
-the next command. Any later call on that session throws `IllegalStateException`. Call `close()` on it
-— otherwise its two threads stay alive — and open a new one to continue.
+the next command. Any later call on that session throws `IllegalStateException`. Call `close()` to release its
+resources and open a new one to continue.
 
 ```java
     PowerShellResponse response = powerShell.executeCommand("Start-Sleep -Seconds 60");
