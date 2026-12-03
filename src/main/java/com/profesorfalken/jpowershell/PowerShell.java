@@ -515,6 +515,11 @@ public class PowerShell implements AutoCloseable {
         if (p != null && p.isAlive()) {
             p.destroyForcibly();
         }
+        // The two threads of the pool are not daemons: without this an abandoned session
+        // keeps the JVM alive even though the process is gone
+        if (this.threadpool != null) {
+            this.threadpool.shutdownNow();
+        }
     }
 
     //Checks if PowerShell have been already closed
