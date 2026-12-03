@@ -66,8 +66,6 @@ class PowerShellCommandProcessor implements Callable<String> {
 
     private final int waitPause;
 
-    private final boolean expectStatus;
-
     private volatile boolean closed = false;
 
     /**
@@ -82,14 +80,12 @@ class PowerShellCommandProcessor implements Callable<String> {
      * @param process      the PowerShell process, used to detect the end of the stream
      * @param waitPause    the wait pause in milliseconds between reads
      * @param marker       the string that marks the end of the response
-     * @param expectStatus whether the response ends with a True/False status line
      */
-    public PowerShellCommandProcessor(Process process, int waitPause, String marker, boolean expectStatus) {
+    public PowerShellCommandProcessor(Process process, int waitPause, String marker) {
         this.process = process;
         this.reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
         this.waitPause = waitPause;
         this.marker = marker;
-        this.expectStatus = expectStatus;
     }
 
     /**
@@ -148,22 +144,20 @@ class PowerShellCommandProcessor implements Callable<String> {
 
         output = ANSI_ESCAPES.matcher(output).replaceAll("");
 
-        if (this.expectStatus) {
-            // The status is extracted before trimming: trimming first swallowed the last
-            // CRLF of the command and left an orphan "\r" with Windows line endings
-            int end = output.length();
-            while (end > 0 && (output.charAt(end - 1) == '\n' || output.charAt(end - 1) == '\r')) {
-                end--;
-            }
+        // The status is extracted before trimming: trimming first swallowed the last CRLF
+        // of the command and left an orphan "\r" with Windows line endings
+        int end = output.length();
+        while (end > 0 && (output.charAt(end - 1) == '\n' || output.charAt(end - 1) == '\r')) {
+            end--;
+        }
 
-            int lastBreak = output.lastIndexOf('\n', end - 1);
-            String lastLine = (lastBreak >= 0) ? output.substring(lastBreak + 1, end) : output.substring(0, end);
+        int lastBreak = output.lastIndexOf('\n', end - 1);
+        String lastLine = (lastBreak >= 0) ? output.substring(lastBreak + 1, end) : output.substring(0, end);
 
-            if (lastLine.startsWith(STATUS_PREFIX)) {
-                this.lastCommandSucceeded = Boolean
-                        .valueOf(lastLine.substring(STATUS_PREFIX.length()).trim());
-                output = (lastBreak >= 0) ? output.substring(0, lastBreak) : "";
-            }
+        if (lastLine.startsWith(STATUS_PREFIX)) {
+            this.lastCommandSucceeded = Boolean
+                    .valueOf(lastLine.substring(STATUS_PREFIX.length()).trim());
+            output = (lastBreak >= 0) ? output.substring(0, lastBreak) : "";
         }
 
         return output.replaceAll("[\\r\\n]+$", "");

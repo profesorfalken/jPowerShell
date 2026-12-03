@@ -117,7 +117,11 @@ public class PowerShellTest {
     public void testLongCommand() {
         System.out.println("testLongCommand");
         Assume.assumeTrue("Requires Windows PowerShell", OSDetector.isWindows());
-        PowerShell powerShell = PowerShell.openSession();
+        // Enumerating every WMI class and sorting it can take longer than the 10 s default
+        // on a cold CI runner, and a timeout now invalidates the session
+        Map<String, String> config = new HashMap<String, String>();
+        config.put("maxWait", "60000");
+        PowerShell powerShell = PowerShell.openSession().configuration(config);
         PowerShellResponse response = powerShell
                 .executeCommand("Get-WMIObject -List | Where{$_.name -match \"^Win32_\"} | Sort Name");
         System.out.println("Long list:" + response.getCommandOutput());
@@ -214,7 +218,10 @@ public class PowerShellTest {
     public void testFunctionalExample() {
         System.out.println("testFunctionalExample");
         Assume.assumeTrue("Requires Windows PowerShell", OSDetector.isWindows());
-        PowerShell.openSession()
+        Map<String, String> config = new HashMap<String, String>();
+        config.put("maxWait", "60000");
+
+        PowerShell.openSession().configuration(config)
                 .executeCommandAndChain("Get-Process", (res -> System.out.println("List Processes:" + res.getCommandOutput())))
                 .executeCommandAndChain("Get-WmiObject Win32_BIOS", (res -> System.out.println("BIOS information:" + res.getCommandOutput())))
                 .close();

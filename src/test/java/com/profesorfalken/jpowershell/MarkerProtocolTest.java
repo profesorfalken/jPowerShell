@@ -66,7 +66,9 @@ public class MarkerProtocolTest {
                 + "    nada) : ;;\n"
                 + "    lento) echo l1; sleep 0.15; echo l2; sleep 0.15; echo l3 ;;\n"
                 // executeScript appends the parameters, so the line may end with a space
-                + "    '& \"'*ps1*) echo 'hola desde script'; exit 0 ;;\n"
+                + "    '& \"'*ps1*)\n"
+                + "        path=$(echo \"$line\" | sed 's/^& \"//; s/\" *$//')\n"
+                + "        if grep -q throw \"$path\" 2>/dev/null; then echo 'antes'; failed=1; else echo 'hola desde script'; exit 0; fi ;;\n"
                 + "    *) echo \"OUT[$line]\" ;;\n"
                 + "  esac\n"
                 + "done\n";
@@ -263,6 +265,32 @@ public class MarkerProtocolTest {
     public void testWindowsLineEndingsArePreserved() {
         try (PowerShell powerShell = openSession(5000)) {
             Assert.assertEquals("out", powerShell.executeCommand("crlf").getCommandOutput());
+        }
+    }
+
+    /**
+     * A script that throws used to print no marker, because the marker was written at the
+     * end of the .ps1 and the script never reached it: the call waited for maxWait and the
+     * session was destroyed, losing the error. The marker now comes from the library.
+     */
+    @Test
+    public void testScriptThatThrowsReturnsItsOutput() throws IOException {
+        File script = File.createTempFile("jpowershell_throw_", ".ps1");
+        try {
+            Files.write(script.toPath(), "Write-Output 'antes'\nthrow 'roto'\n".getBytes(StandardCharsets.UTF_8));
+
+            try (PowerShell powerShell = openSession(8000)) {
+                long start = System.currentTimeMillis();
+                PowerShellResponse response = powerShell.executeScript(script.getAbsolutePath());
+                long elapsed = System.currentTimeMillis() - start;
+
+                Assert.assertFalse("A failing script should not time out", response.isTimeout());
+                Assert.assertEquals("antes", response.getCommandOutput());
+                Assert.assertTrue("The failure has to be reported", powerShell.isLastCommandInError());
+                Assert.assertTrue("It should not wait for the timeout: " + elapsed + " ms", elapsed < 4000);
+            }
+        } finally {
+            Assert.assertTrue("Cannot delete the script", script.delete());
         }
     }
 }

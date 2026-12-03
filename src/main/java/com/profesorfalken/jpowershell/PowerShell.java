@@ -63,9 +63,6 @@ public class PowerShell implements AutoCloseable {
     private long maxWait = 10000;
     private File tempFolder = null;
 
-    // Variables used for script mode
-    private boolean scriptMode = false;
-
     // Result of the last command, reported by PowerShell in the same round trip. It is
     // written by executeCommand and read by isLastCommandInError(), possibly from another
     // thread, so it has to be visible
@@ -215,12 +212,11 @@ public class PowerShell implements AutoCloseable {
 
         checkState();
 
-        // In script mode the end marker is the one the generated script already writes
-        final String marker = this.scriptMode ? END_SCRIPT_STRING : "JPWS-" + UUID.randomUUID();
-
-        final boolean reportStatus = !this.scriptMode;
+        // The same protocol for commands and scripts: the marker and the status are sent
+        // by the library after the invocation, so a script that fails early still answers
+        final String marker = "JPWS-" + UUID.randomUUID();
         PowerShellCommandProcessor commandProcessor = new PowerShellCommandProcessor(p,
-                this.waitPause, marker, reportStatus);
+                this.waitPause, marker);
         Future<String> result = threadpool.submit(commandProcessor);
 
         // The response is delimited by a marker printed after the command: the reader no
@@ -233,13 +229,11 @@ public class PowerShell implements AutoCloseable {
         final String endMarker = marker;
         threadpool.submit(() -> {
             commandWriter.println(commandToWrite);
-            if (reportStatus) {
-                // The result has to be read before anything else runs, and it travels in
-                // the same response thanks to the marker
-                commandWriter.println("Write-Output (\"" + PowerShellCommandProcessor.STATUS_PREFIX
-                        + "\" + $?)");
-                commandWriter.println("Write-Output \"" + endMarker + "\"");
-            }
+            // The result has to be read before anything else runs, and it travels in the
+            // same response thanks to the marker
+            commandWriter.println("Write-Output (\"" + PowerShellCommandProcessor.STATUS_PREFIX
+                    + "\" + $?)");
+            commandWriter.println("Write-Output \"" + endMarker + "\"");
         });
 
         try {
@@ -268,7 +262,7 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Execute a single command in PowerShell consolscriptModee and gets result
+     * Execute a single command in PowerShell console and gets result
      *
      * @param command the command to execute
      * @return response with the output of the command
@@ -398,15 +392,13 @@ public class PowerShell implements AutoCloseable {
             File tmpFile = createWriteTempFile(srcReader);
             if (tmpFile != null) {
                 try {
-                    this.scriptMode = true;
                     // The call operator is required: a quoted path at the beginning of a
                     // line is an expression, not a command, and an unquoted one breaks as
                     // soon as the path contains a space (#23, #58)
                     response = executeCommand("& \"" + tmpFile.getAbsolutePath() + "\" " + params);
                 } finally {
-                    // The session may be broken after a timeout: the flag has to be reset
-                    // and the temporary script removed even then
-                    this.scriptMode = false;
+                    // The session may be broken after a timeout: the temporary script has
+                    // to be removed even then
                     if (!tmpFile.delete()) {
                         logger.log(Level.FINE, "Cannot delete temporary script " + tmpFile);
                     }
@@ -441,8 +433,7 @@ public class PowerShell implements AutoCloseable {
                 tmpWriter.newLine();
             }
 
-            // Add end script line
-            tmpWriter.write("Write-Output \"" + END_SCRIPT_STRING + "\"");
+            tmpWriter.flush();
         } catch (IOException ioex) {
             logger.log(Level.SEVERE,
                     "Unexpected error while writing temporary PowerShell script", ioex);
