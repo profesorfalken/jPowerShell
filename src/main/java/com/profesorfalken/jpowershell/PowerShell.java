@@ -231,10 +231,15 @@ public class PowerShell implements AutoCloseable {
         final String endMarker = marker;
         threadpool.submit(() -> {
             commandWriter.println(commandToWrite);
-            // The result has to be read before anything else runs, and it travels in the
-            // same response thanks to the marker
+            // The result is captured first, because the line that closes the output below
+            // would overwrite $? and every command would look successful
+            commandWriter.println("$jsensorsStatus = $?");
+            // A script that does not end its output with a newline would glue the status to
+            // its last line ("progresoJPWR-STATUS:True"), so the line is closed first
+            commandWriter.println("Write-Output \"\"");
+            // The result travels in the same response thanks to the marker
             commandWriter.println("Write-Output (\"" + PowerShellCommandProcessor.STATUS_PREFIX
-                    + "\" + $?)");
+                    + "\" + $jsensorsStatus)");
             commandWriter.println("Write-Output \"" + endMarker + "\"");
         });
 
@@ -324,15 +329,10 @@ public class PowerShell implements AutoCloseable {
      * @return boolean
      */
     public boolean isLastCommandInError() {
-        if (this.lastCommandSucceeded != null) {
-            return !this.lastCommandSucceeded;
-        }
-
-        // A script does not report its status: ask for it, and forget the status of the
-        // query itself so the next call asks again
-        boolean inError = !Boolean.valueOf(executeCommand("$?").getCommandOutput());
-        this.lastCommandSucceeded = null;
-        return inError;
+        // The status travels with every response. When it is unknown (a command that timed
+        // out or a process that died) there is nothing to report, and asking PowerShell for
+        // $? would answer for the query itself, not for the command
+        return Boolean.FALSE.equals(this.lastCommandSucceeded);
     }
 
     /**

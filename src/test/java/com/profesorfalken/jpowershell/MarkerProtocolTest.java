@@ -52,6 +52,8 @@ public class MarkerProtocolTest {
                 + "while IFS= read -r line; do\n"
                 + "  case \"$line\" in\n"
                 + "    '$pid') echo 4242 ;;\n"
+                + "    '$jsensorsStatus = $?') : ;;\n"
+                + "    'Write-Output \"\"') echo '' ;;\n"
                 + "    *JPWR-STATUS:*)\n"
                 + "        if [ \"$failed\" = \"1\" ]; then echo 'JPWR-STATUS:False'; else echo 'JPWR-STATUS:True'; fi\n"
                 + "        failed=0 ;;\n"
@@ -61,6 +63,7 @@ public class MarkerProtocolTest {
                 + "        if [ \"$skip\" = \"1\" ]; then skip=0; else echo \"$marker\"; fi ;;\n"
                 + "    exit) exit 0 ;;\n"
                 + "    crlf) printf 'out\\r\\n\\r\\n' ;;\n"
+                + "    sin_salto) printf 'progreso' ;;\n"
                 + "    incompleto) skip=1 ;;\n"
                 + "    falla) echo boom; failed=1 ;;\n"
                 + "    nada) : ;;\n"
@@ -291,6 +294,20 @@ public class MarkerProtocolTest {
             }
         } finally {
             Assert.assertTrue("Cannot delete the script", script.delete());
+        }
+    }
+
+    /**
+     * A script whose output does not end with a newline used to glue the status line to
+     * its last line ("progresoJPWR-STATUS:True") and lose the status.
+     */
+    @Test
+    public void testOutputWithoutTrailingNewline() {
+        try (PowerShell powerShell = openSession(5000)) {
+            PowerShellResponse response = powerShell.executeCommand("sin_salto");
+
+            Assert.assertEquals("progreso", response.getCommandOutput());
+            Assert.assertFalse("The status has to be read", powerShell.isLastCommandInError());
         }
     }
 }
