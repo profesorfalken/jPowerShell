@@ -134,6 +134,14 @@ class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
             statusEnd++;
         }
 
+        if (statusEnd >= output.length()) {
+            return PowerShellCommandStatus.UNKNOWN;
+        }
+        if (output.charAt(statusEnd) == '\r'
+                && (statusEnd + 1 >= output.length() || output.charAt(statusEnd + 1) != '\n')) {
+            return PowerShellCommandStatus.UNKNOWN;
+        }
+
         String value = output.substring(statusStart + 1, statusEnd);
         if ("True".equalsIgnoreCase(value)) {
             return PowerShellCommandStatus.SUCCESS;

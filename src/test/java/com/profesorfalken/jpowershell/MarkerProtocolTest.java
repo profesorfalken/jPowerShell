@@ -135,6 +135,15 @@ public class MarkerProtocolTest {
     }
 
     @Test
+    public void carriageReturnWithoutLineFeedIsMalformed() throws Exception {
+        PowerShellResponse response = response("out\n\n" + MARKER + ":True\rX", true);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("out\n", response.getCommandOutput());
+    }
+
+    @Test
     public void outputWithoutTrailingNewlineIsNotGluedToMarker() throws Exception {
         PowerShellResponse response = response("progreso\n" + MARKER + ":True\n", true);
 

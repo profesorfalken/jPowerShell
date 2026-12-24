@@ -287,26 +287,34 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Builds one self-contained PowerShell line. Base64 keeps the user command away
-     * from the protocol parser; ScriptBlock.Create reports parsing errors and
-     * dot-sourcing preserves variables and functions in the interactive session.
+     * Builds one self-contained PowerShell line. The inner finally captures $? before
+     * Out-Default formats the output inside the driver, so no formatted output can arrive
+     * after the trailer. Dot-sourcing still preserves the interactive session state.
      */
     private static String createDriverCommand(String command, String id, String marker) {
-        String encoded = Base64.getEncoder().encodeToString(command.getBytes(StandardCharsets.UTF_8));
         String statusName = "__jpwsStatus" + id;
         String commandName = "__jpwsCommand" + id;
+        String capturedName = "__jpwsCaptured" + id;
         String statusVariable = "$" + statusName;
         String commandVariable = "$" + commandName;
+        String capturedVariable = "$" + capturedName;
+        String wrappedCommand = "try {\n" + command + "\n} finally {\n"
+                + capturedVariable + " = $?\n}";
+        String encoded = Base64.getEncoder().encodeToString(
+                wrappedCommand.getBytes(StandardCharsets.UTF_8));
 
-        return statusVariable + " = 'UNKNOWN'; try { "
+        return statusVariable + " = 'UNKNOWN'; " + capturedVariable + " = 'UNKNOWN'; try { "
                 + commandVariable + " = [System.Management.Automation.ScriptBlock]::Create("
                 + "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('"
-                + encoded + "'))); . " + commandVariable + "; " + statusVariable + " = $?; "
+                + encoded + "'))); . " + commandVariable
+                + " | Microsoft.PowerShell.Core\\Out-Default; "
+                + statusVariable + " = " + capturedVariable + "; "
                 + "} catch { [System.Console]::Error.WriteLine($_.ToString()); "
                 + statusVariable + " = $false } finally { "
                 + "[System.Console]::Out.WriteLine(); "
                 + "[System.Console]::Out.WriteLine('" + marker + ":' + " + statusVariable + "); "
                 + "$ExecutionContext.SessionState.PSVariable.Remove('" + statusName + "'); "
+                + "$ExecutionContext.SessionState.PSVariable.Remove('" + capturedName + "'); "
                 + "$ExecutionContext.SessionState.PSVariable.Remove('" + commandName + "') }";
     }
 

@@ -331,10 +331,10 @@ public class PowerShellLinuxTest {
         try (PowerShell powerShell = openSession()) {
             for (int i = 0; i < 5; i++) {
                 PowerShellResponse response = powerShell.executeCommand(
-                        "(Get-Variable -Name '__jpwsStatus*','__jpwsCommand*' | Measure-Object).Count");
+                        "(Get-Variable -Name '__jpwsStatus*','__jpwsCommand*','__jpwsCaptured*' | Measure-Object).Count");
 
                 Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
-                Assert.assertEquals("2" + System.lineSeparator(), response.getCommandOutput());
+                Assert.assertEquals("3" + System.lineSeparator(), response.getCommandOutput());
             }
         }
     }
@@ -391,12 +391,58 @@ public class PowerShellLinuxTest {
         }
     }
 
+    @Test
+    public void testWriterFailureAfterValidResponseIsPropagated() throws Exception {
+        try (PowerShell powerShell = openSession()) {
+            java.lang.reflect.Field field = PowerShell.class.getDeclaredField("commandWriter");
+            field.setAccessible(true);
+            java.io.BufferedWriter original = (java.io.BufferedWriter) field.get(powerShell);
+            java.io.BufferedWriter failing = new java.io.BufferedWriter(original) {
+                @Override
+                public void flush() throws IOException {
+                    super.flush();
+                    throw new IOException("failure after write");
+                }
+            };
+
+            PowerShellResponse response = executeWithWriterInstance(powerShell, failing);
+
+            Assert.assertTrue(response.isError());
+            Assert.assertFalse(response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
+    public void testFormattedOutputDoesNotLeakIntoNextResponse() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse formatted = powerShell.executeCommand(
+                    "Get-Process | Select-Object -First 10");
+
+            Assert.assertFalse(formatted.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, formatted.getCommandStatus());
+            Assert.assertFalse(formatted.getCommandOutput().trim().isEmpty());
+            Assert.assertFalse(formatted.getCommandOutput().contains("JPWS-"));
+
+            PowerShellResponse next = powerShell.executeCommand("Write-Output 'after-format'");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, next.getCommandStatus());
+            Assert.assertEquals("after-format" + System.lineSeparator(), next.getCommandOutput());
+        }
+    }
+
     private static PowerShellResponse executeWithWriter(PowerShell powerShell,
                                                          java.io.OutputStream output) throws Exception {
+        return executeWithWriterInstance(powerShell,
+                new java.io.BufferedWriter(new java.io.OutputStreamWriter(output)));
+    }
+
+    private static PowerShellResponse executeWithWriterInstance(PowerShell powerShell,
+                                                                 java.io.BufferedWriter writer) throws Exception {
         java.lang.reflect.Field field = PowerShell.class.getDeclaredField("commandWriter");
         field.setAccessible(true);
         java.io.BufferedWriter original = (java.io.BufferedWriter) field.get(powerShell);
-        field.set(powerShell, new java.io.BufferedWriter(new java.io.OutputStreamWriter(output)));
+        field.set(powerShell, writer);
         try {
             return powerShell.executeCommand("Write-Output 'unreachable'");
         } finally {
