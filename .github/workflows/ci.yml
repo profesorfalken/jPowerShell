@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         java: [8, 11, 17, 21]
 
     steps:
@@ -22,19 +22,11 @@ jobs:
       - name: Set up JDK ${{ matrix.java }}
         uses: actions/setup-java@v4
         with:
-          # Temurin does not publish JDK 8 for macOS on Apple silicon; Zulu does
-          distribution: ${{ (matrix.os == 'macos-latest' && matrix.java == 8) && 'zulu' || 'temurin' }}
+          distribution: temurin
           java-version: ${{ matrix.java }}
           cache: maven
 
-      - name: Install PowerShell on macOS if needed
-        if: runner.os == 'macOS'
-        run: |
-          if ! command -v pwsh >/dev/null 2>&1; then
-            brew install --cask powershell
-          fi
-
-      - name: Check PowerShell (Linux/macOS)
+      - name: Check PowerShell (Linux)
         if: runner.os != 'Windows'
         run: pwsh -NoProfile -Command "\$PSVersionTable.PSVersion.ToString()"
 

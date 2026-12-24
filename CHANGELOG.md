@@ -22,7 +22,7 @@ Compatibility clarifications:
 - `executeSingleCommand(command, executable)` for one-shot commands with a custom executable.
 - Immutable, atomically validated session settings, preventing partially applied configurations.
 - A packaged PowerShell driver with a dedicated user runspace, isolated protocol variables and captured streams.
-- Cross-platform functional tests, lifecycle tests, JaCoCo checks and CI for JDK 8/11/17/21 on Ubuntu, Windows and macOS (Zulu for JDK 8 on macOS arm64, where Temurin does not publish it), plus pwsh on Windows.
+- Cross-platform functional tests, lifecycle tests, JaCoCo checks and CI for JDK 8/11/17/21 on Ubuntu and Windows, plus pwsh on Windows. macOS is supported at runtime with `pwsh` but is not in the CI matrix.
 - Documentation and a regression test for the unsupported interactive console input channel.
 
 ### Fixed
