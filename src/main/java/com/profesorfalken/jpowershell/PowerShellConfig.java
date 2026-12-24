@@ -16,32 +16,43 @@
 package com.profesorfalken.jpowershell;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.util.Properties;
-import java.util.logging.Level;
 
-/**
- * Utility class that reads the content of the configuration file and convert it into
- * Properties.
- *
- * @author Javier Garcia Alonso
- */
+/** Loads optional classpath configuration once, with built-in fallbacks. */
 final class PowerShellConfig {
+
     private static final String CONFIG_FILENAME = "jpowershell.properties";
+    private static final Properties CONFIG = load();
 
-    private static Properties config;
+    private PowerShellConfig() {
+    }
 
-    public static Properties getConfig() {
-        if (config == null) {
-            config = new Properties();
-            try {
-                //load a properties file from class path, inside static method
-                config.load(PowerShellConfig.class.getClassLoader().getResourceAsStream(CONFIG_FILENAME));
-            } catch (IOException ex) {
-                java.util.logging.Logger.getLogger(PowerShell.class.getName())
-                        .log(Level.SEVERE, "Cannot read config values from file:" + CONFIG_FILENAME, ex);
-            }
+    static String getProperty(String key) {
+        String value = CONFIG.getProperty(key);
+        if (value != null) {
+            return value;
         }
+        if ("waitPause".equals(key)) {
+            return "5";
+        }
+        if ("maxWait".equals(key)) {
+            return "10000";
+        }
+        return null;
+    }
 
-        return config;
+    private static Properties load() {
+        Properties properties = new Properties();
+        try (InputStream input = PowerShellConfig.class.getClassLoader()
+                .getResourceAsStream(CONFIG_FILENAME)) {
+            if (input != null) {
+                properties.load(input);
+            }
+            return properties;
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Cannot read " + CONFIG_FILENAME, ex);
+        }
     }
 }

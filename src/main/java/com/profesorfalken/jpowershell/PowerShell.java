@@ -61,10 +61,8 @@ public class PowerShell implements AutoCloseable {
     private static final String DEFAULT_WIN_EXECUTABLE = "powershell.exe";
     private static final String DEFAULT_UNIX_EXECUTABLE = "pwsh";
 
-    // Config values
-    private int waitPause = 5;
-    private long maxWait = 10000;
-    private File tempFolder = null;
+    // Immutable settings are replaced only after every value has been validated.
+    private volatile PowerShellSettings settings = new PowerShellSettings(5, 10000, null);
 
     // Visible for callers that still use the legacy isLastCommandInError() method.
     private volatile PowerShellCommandStatus lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
@@ -78,35 +76,64 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Allows to override jPowerShell configuration using a map of key/value <br>
-     * Default values are taken from file <i>jpowershell.properties</i>, which can
-     * be replaced just setting it on project classpath
-     * <p>
-     * The values that can be overridden are:
-     * <ul>
-     * <li>waitPause: the pause in ms between each loop pooling for a response.
-     * Default value is 10</li>
-     * <li>maxWait: the maximum wait in ms for the command to execute. Default value
-     * is 10000</li>
-     * </ul>
+     * Replaces the session settings after validating all values. Unspecified keys use
+     * {@code jpowershell.properties} or the built-in defaults. Invalid values leave the
+     * previous settings untouched.
      *
-     * @param config map with the configuration in key/value format
+     * @param config map with waitPause (ms, &gt; 0), maxWait (ms, &gt; 0) and tempFolder
      * @return instance to chain
+     * @throws IllegalArgumentException if a value is invalid
      */
-    public PowerShell configuration(Map<String, String> config) {
-        try {
-            this.waitPause = Integer
-                    .valueOf((config != null && config.get("waitPause") != null) ? config.get("waitPause")
-                            : PowerShellConfig.getConfig().getProperty("waitPause"));
-            this.maxWait = Long.valueOf((config != null && config.get("maxWait") != null) ? config.get("maxWait")
-                    : PowerShellConfig.getConfig().getProperty("maxWait"));
-            this.tempFolder = (config != null && config.get("tempFolder") != null) ? getTempFolder(config.get("tempFolder"))
-                    : getTempFolder(PowerShellConfig.getConfig().getProperty("tempFolder"));
-        } catch (NumberFormatException nfe) {
-            logger.log(Level.SEVERE,
-                    "Could not read configuration. Using default values.", nfe);
-        }
+    public synchronized PowerShell configuration(Map<String, String> config) {
+        int newWaitPause = positiveInt(setting(config, "waitPause"), "waitPause");
+        long newMaxWait = positiveLong(setting(config, "maxWait"), "maxWait");
+        File newTempFolder = tempFolder(setting(config, "tempFolder"));
+        this.settings = new PowerShellSettings(newWaitPause, newMaxWait, newTempFolder);
         return this;
+    }
+
+    PowerShellSettings currentSettings() {
+        return settings;
+    }
+
+    private static String setting(Map<String, String> config, String key) {
+        String value = config != null ? config.get(key) : null;
+        return value != null ? value : PowerShellConfig.getProperty(key);
+    }
+
+    private static int positiveInt(String text, String key) {
+        try {
+            int value = Integer.parseInt(text);
+            if (value <= 0) {
+                throw new IllegalArgumentException(key + " must be greater than zero: " + text);
+            }
+            return value;
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(key + " must be a positive integer: " + text, ex);
+        }
+    }
+
+    private static long positiveLong(String text, String key) {
+        try {
+            long value = Long.parseLong(text);
+            if (value <= 0) {
+                throw new IllegalArgumentException(key + " must be greater than zero: " + text);
+            }
+            return value;
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(key + " must be a positive integer: " + text, ex);
+        }
+    }
+
+    private static File tempFolder(String path) {
+        if (path == null || path.trim().isEmpty()) {
+            return null;
+        }
+        File folder = new File(path);
+        if (!folder.isDirectory() || !folder.canWrite()) {
+            throw new IllegalArgumentException("tempFolder must be an existing writable directory: " + path);
+        }
+        return folder;
     }
 
     /**
@@ -232,12 +259,15 @@ public class PowerShell implements AutoCloseable {
         if (command == null) {
             throw new IllegalArgumentException("Command cannot be null");
         }
+        PowerShellSettings currentSettings = currentSettings();
+        long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(currentSettings.maxWait);
+        long started = System.nanoTime();
         this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
 
         String id = UUID.randomUUID().toString().replace("-", "");
         String marker = "JPWS-" + id;
         PowerShellCommandProcessor commandProcessor = new PowerShellCommandProcessor(
-                commandReader, p, waitPause, marker);
+                commandReader, p, currentSettings.waitPause, marker);
         Future<PowerShellResponse> result = threadpool.submit(commandProcessor);
 
         // Writing in another thread keeps the timeout effective even when a large
@@ -255,12 +285,11 @@ public class PowerShell implements AutoCloseable {
             }
         });
 
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWait);
         PowerShellResponse response;
         try {
-            response = result.get(maxWait, TimeUnit.MILLISECONDS);
+            response = result.get(currentSettings.maxWait, TimeUnit.MILLISECONDS);
             if (!response.isError()) {
-                long remaining = deadline - System.nanoTime();
+                long remaining = timeoutNanos - (System.nanoTime() - started);
                 if (remaining <= 0) {
                     throw new TimeoutException("Timed out waiting for the command writer");
                 }
@@ -442,7 +471,7 @@ public class PowerShell implements AutoCloseable {
 
     /** Writes a reader as UTF-8 with BOM so Windows PowerShell 5.1 also detects it. */
     private File writeTempScript(BufferedReader srcReader) throws IOException {
-        File tmpFile = File.createTempFile("jpowershell_", ".ps1", this.tempFolder);
+        File tmpFile = File.createTempFile("jpowershell_", ".ps1", currentSettings().tempFolder);
         try (BufferedWriter writer = Files.newBufferedWriter(tmpFile.toPath(), StandardCharsets.UTF_8)) {
             writer.write('\uFEFF');
             int first = srcReader.read();
@@ -576,14 +605,4 @@ public class PowerShell implements AutoCloseable {
         return -1;
     }
 
-    //Return the temp folder File object or null if the path does not exist
-    private File getTempFolder(String tempPath) {
-        if (tempPath != null) {
-            File folder = new File(tempPath);
-            if (folder.exists()) {
-                return folder;
-            }
-        }
-        return null;
-    }
 }
