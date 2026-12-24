@@ -36,6 +36,7 @@ Compatibility clarifications:
 - `pwsh` is the default executable outside Windows; one-shot commands no longer return `null` when PowerShell is unavailable.
 - Script paths execute in their original location, preserving `$PSScriptRoot` and relative references. Reader-based scripts use UTF-8 with exactly one BOM and are deleted after success or failure.
 - Configuration defaults and documentation agree; invalid values no longer apply partial settings.
+- Darwin is recognized as macOS rather than Windows, which is required for the documented macOS support.
 - Initialization, timeout and close clean up processes, streams, executors and temporary files. Windows forced cleanup targets the PowerShell process tree on a best-effort basis.
 
 ### Behavior changes and documented limits
@@ -55,13 +56,12 @@ Compatibility clarifications:
 
 ### Validation performed locally
 
-- `mvn clean verify`: 77 tests, 0 failures, 0 errors, 0 skipped.
-- JaCoCo: 83.39% line coverage (522/626) and 69.60% branch coverage (174/250).
-- The automated real-`pwsh` suite includes 1 MB commands/output, concurrent calls, caller interruption and unsupported console input.
+- `mvn clean verify`: 79 tests, 0 failures, 0 errors, 0 skipped.
+- JaCoCo: 83.49% line coverage (526/630) and 70.31% branch coverage (180/256).
+- The automated real-`pwsh` suite includes 1 MB commands/output, concurrent calls, caller interruption, unsupported console input, and direct, nested, function and external-script `exit` semantics.
 
 ### Additional manual checks (not automated in this repository)
 
 - Startup interruption was checked on Linux with a temporary harness that verified process termination, interrupt preservation and temporary-file cleanup. The harness and its log are not included in the repository.
 - UTF-8 output was also verified manually with JVMs forced to `US-ASCII` and `UTF-16`; those temporary harnesses are not included in the repository.
-- Direct, nested, function and external-script `exit` behavior was probed without rewriting to establish the SDK semantics documented above.
 - Windows and macOS jobs are defined in CI, but were not executed in the local Linux environment.

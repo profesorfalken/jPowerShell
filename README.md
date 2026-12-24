@@ -104,7 +104,6 @@ These methods open and close a session automatically. They throw `PowerShellNotA
 try (PowerShell powerShell = PowerShell.openSession()) {
     powerShell.executeCommandAndChain(
             "Write-Output 'first'",
-            response -> System.out.println(response.getCommandStatus()),
             response -> System.out.print(response.getCommandOutput()));
 }
 ```
