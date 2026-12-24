@@ -249,26 +249,16 @@ public class PowerShell implements AutoCloseable {
 
 
     /**
-     * Execute a PowerShell command.
+     * Executes a command in this session and waits up to the configured {@code maxWait}.
+     * Calls are serialized because the session owns one input/output stream pair.
+     * User line breaks, including trailing blank lines, are preserved.
      * <p>
-     * This method launch a thread which will be executed in the already created
-     * PowerShell console context
+     * The response distinguishes command status from transport failures. A timeout, EOF,
+     * broken pipe or interruption invalidates the session; close it before opening another.
      *
-     * <p>
-     * The response is delimited by a marker printed by PowerShell after the command, so
-     * the output is returned complete even when it arrives in several chunks. Line breaks
-     * belonging to the command output, including trailing blank lines, are preserved.
-     * <p>
-     * Calls are serialized: the session owns a single stdin/stdout pair, so two commands
-     * running at the same time would interleave their output and markers.
-     * <p>
-     * When the command does not finish within the configured {@code maxWait}, the session
-     * is left out of sync with the console: the response has {@code isTimeout()} set and
-     * the session is invalidated, so any later call throws {@link IllegalStateException}.
-     * Call {@code close()} to release its resources and open a new session to continue.
-     *
-     * @param command the command to call. Ex: dir
-     * @return PowerShellResponse the information returned by powerShell
+     * @param command PowerShell command text
+     * @return output and status of the command
+     * @throws IllegalStateException if the session is closed or invalidated
      */
     public synchronized PowerShellResponse executeCommand(String command) {
         checkSessionState();

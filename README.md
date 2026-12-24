@@ -6,167 +6,195 @@
 
 # jPowerShell
 
-Simple Java API that allows to interact with PowerShell console
+A small Java API for executing PowerShell commands and scripts. It supports one-shot commands and reusable sessions with persistent variables, functions, location and preferences.
 
-```java
-    PowerShell.openSession()
-              .executeCommandAndChain("Get-Process", (res -> System.out.println("List Processes:" + res.getCommandOutput())))
-              .executeCommandAndChain("Get-WmiObject Win32_BIOS", (res -> System.out.println("BIOS information:" + res.getCommandOutput())))
-              .close();
-```
+## Requirements
+
+- Java 8 or newer.
+- PowerShell available on the machine:
+  - Windows: `powershell.exe` (Windows PowerShell 5.1) by default; `pwsh` can be selected explicitly.
+  - Linux and macOS: `pwsh` by default.
 
 ## Installation
 
-To install jPowerShell you can add the dependecy to your software project management tool: https://search.maven.org/artifact/com.profesorfalken/jPowerShell/3.3.1/jar
-
-For example, for Maven you have just to add to your pom.xml:
-
-      <dependency>
-        <groupId>com.profesorfalken</groupId>
-        <artifactId>jPowerShell</artifactId>
-        <version>3.3.1</version>
-      </dependency>
-
-Instead, you can direct download the JAR file and add it to your classpath. 
-https://repo1.maven.org/maven2/com/profesorfalken/jPowerShell/3.3.1/jPowerShell-3.3.1.jar
-
-## Basic Usage
-
-### Single command execution
-
-If you only need to execute a single command, this is the quickest way to do it.
-
-```java
-   //Execute a command in PowerShell session
-   PowerShellResponse response = PowerShell.executeSingleCommand("Get-Process");
-
-   //Print results
-   System.out.println("List Processes:" + response.getCommandOutput());
+```xml
+<dependency>
+  <groupId>com.profesorfalken</groupId>
+  <artifactId>jPowerShell</artifactId>
+  <version>3.4.0</version>
+</dependency>
 ```
 
-### Executing one or multiple commands using the same PowerShell session
+The JAR can also be downloaded directly from Maven Central:
 
-If you have to execute multiple commands, it is recommended to reuse the same session in order to be more efficient (each session has to open a PowerShell console process in the background).
-
-```java
-   //Creates PowerShell session (we can execute several commands in the same session)
-   try (PowerShell powerShell = PowerShell.openSession()) {
-       //Execute a command in PowerShell session
-       PowerShellResponse response = powerShell.executeCommand("Get-Process");
-
-       //Print results
-       System.out.println("List Processes:" + response.getCommandOutput());
-
-       //Execute another command in the same PowerShell session
-       response = powerShell.executeCommand("Get-WmiObject Win32_BIOS");
-
-       //Print results
-       System.out.println("BIOS information:" + response.getCommandOutput());
-   } catch(PowerShellNotAvailableException ex) {
-       //Handle error when PowerShell is not available in the system
-       //Maybe try in another way?
-   }
+```text
+https://repo1.maven.org/maven2/com/profesorfalken/jPowerShell/3.4.0/jPowerShell-3.4.0.jar
 ```
 
-You can also choose to execute the same commands with a more fluent style using the _executeCommandAndChain_ method:
+## Quick start
 
 ```java
-    PowerShell.openSession()
-                    .executeCommandAndChain("Get-Process", (res -> System.out.println("List Processes:" + res.getCommandOutput())))
-                    .executeCommandAndChain("Get-WmiObject Win32_BIOS", (res -> System.out.println("BIOS information:" + res.getCommandOutput())))
-                    .close();
-```
+import com.profesorfalken.jpowershell.PowerShell;
+import com.profesorfalken.jpowershell.PowerShellCommandStatus;
+import com.profesorfalken.jpowershell.PowerShellResponse;
 
-### Configure jPowerShell Session ####
+try (PowerShell powerShell = PowerShell.openSession()) {
+    PowerShellResponse response = powerShell.executeCommand(
+            "Get-Process | Select-Object -First 5");
 
-You can easily configure the jPowerShell session:
-
-* *By project* creating a _jpowershell.properties_ file in the classpath of your project and settings the variables you want to override.
-* *By call*, using a map that can be chained to powershell call.
-
-For example:
-
-```java
-    //Set the timeout when waiting for command to terminate to 30 seconds instead of 10 (default value)
-    Map<String, String> myConfig = new HashMap<>();
-    myConfig.put("maxWait", "30000");
-    response = powerShell.configuration(myConfig).executeCommand("Get-WmiObject Win32_BIOS");
-```
-
-The variables that can be configured in jPowerShell are:
-
-*waitPause*: the pause in ms between each loop pooling for a response. Default value is 10
-
-*maxWait*: the maximum wait in ms for the command to execute. Default value is 10000
-
-*tempFolder*: if you set this variable jPowerShell will use this folder in order to store temporary the scripts to execute.
-By default the environment variable _java.io.tmpdir_ will be used.
-
-## Timeouts
-
-When a command does not finish within `maxWait`, the response comes back with `isTimeout()` set
-and **the session is invalidated**: the console is left with output that would otherwise be read by
-the next command. Any later call on that session throws `IllegalStateException`. Call `close()` to release its
-resources and open a new one to continue.
-
-```java
-    PowerShellResponse response = powerShell.executeCommand("Start-Sleep -Seconds 60");
-    if (response.isTimeout()) {
-        // The session cannot be reused: close it before opening another one
-        powerShell.close();
-        powerShell = PowerShell.openSession();
-    }
-```
-
-## Advanced usage
-
-### Setting the PowerShell executable path
-
-If the PowerShell executable has a different name/path on your system, you can change it when opening a new session:
-
-```java
-    //Creates PowerShell session
-    try (PowerShell powerShell = PowerShell.openSession("myCustomPowerShellExecutable.exe")) {
-       [...]
-```
-
-### Executing PowerShell Script
-
-In order to execute a PowerShell Script it is recommended to use the executeScript() method instead of executeCommand():
-
-```java
-   try (PowerShell powerShell = PowerShell.openSession()) {       
-       //Increase timeout to give enough time to the script to finish
-       Map<String, String> config = new HashMap<String, String>();
-       config.put("maxWait", "80000");
-       
-       //Execute script
-       response = powerShell.configuration(config).executeScript("./myPath/MyScript.ps1");
-       
-       //Print results if the script
-       System.out.println("Script output:" + response.getCommandOutput());
-   } catch(PowerShellNotAvailableException ex) {
-       //Handle error when PowerShell is not available in the system
-       //Maybe try in another way?
-   }
-```
-
-### Executing PowerShell Scripts packaged inside jar
-
-In order to execute a PowerShell Script that is bundled inside a jar you must use a BufferedReader to load the resource:
-
-```java
-    PowerShell powerShell = PowerShell.openSession();
-    String script = "resourcePath/MyScript.ps1"
-    String scriptParams = "-Parameter value"
-
-    //Read the resource
-    BufferedReader srcReader = new BufferedReader(
-                    new InputStreamReader(getClass().getResourceAsStream(script)));
-
-    if (scriptParams != null && !scriptParams.equals("")) {
-        response = powerShell.executeScript(srcReader, scriptParams);
+    if (response.getCommandStatus() == PowerShellCommandStatus.FAILURE) {
+        System.err.println(response.getCommandOutput());
     } else {
-        response =  powerShell.executeScript(srcReader);
+        System.out.print(response.getCommandOutput());
     }
+}
 ```
+
+Always close a session. Try-with-resources releases the process, worker threads and temporary driver file.
+
+## Responses and errors
+
+`PowerShellResponse` separates command results from communication failures:
+
+| Method | Meaning |
+| --- | --- |
+| `getCommandStatus()` | `SUCCESS`, `FAILURE` or `UNKNOWN` for the command itself. |
+| `isError()` | The response is incomplete or unreliable because of a local, transport or protocol error. |
+| `isTimeout()` | The configured `maxWait` elapsed. |
+| `getCommandOutput()` | Formatted output and captured streams; never `null`. |
+
+- `SUCCESS`: the command completed without errors in the captured error stream.
+- `FAILURE`: PowerShell reported a parsing, execution, non-terminating or native-command error. The session can normally be reused.
+- `UNKNOWN`: no trustworthy result was received. Timeout, EOF, broken pipes, interruption and an executed `exit` statement use this state and invalidate the session.
+
+A local error, such as a blank script path or a temporary-file write failure, also returns `isError() == true` and `UNKNOWN`, but does not invalidate an otherwise healthy session.
+
+`isLastCommandInError()` is deprecated. Use `response.getCommandStatus()` instead; the old session-wide method cannot represent `UNKNOWN` and fails closed for compatibility.
+
+## Single command
+
+```java
+PowerShellResponse response = PowerShell.executeSingleCommand("Write-Output 'hello'");
+
+PowerShellResponse custom = PowerShell.executeSingleCommand(
+        "Write-Output 'hello'", "/usr/bin/pwsh");
+```
+
+These methods open and close a session automatically. They throw `PowerShellNotAvailableException` when PowerShell cannot start; they never return `null` for that failure.
+
+## Reusing a session and chaining callbacks
+
+```java
+try (PowerShell powerShell = PowerShell.openSession()) {
+    powerShell.executeCommandAndChain(
+            "Write-Output 'first'",
+            response -> System.out.println(response.getCommandStatus()),
+            response -> System.out.print(response.getCommandOutput()));
+}
+```
+
+Every supplied callback receives the same response. Callback exceptions propagate to the caller instead of being hidden.
+
+## Configuration
+
+Configuration can be supplied in a classpath `jpowershell.properties` file or with a `Map`. Map values take precedence; unspecified keys use the properties file or built-in defaults.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `waitPause` | `5` | Milliseconds between polls while waiting for output; must be greater than zero. |
+| `maxWait` | `10000` | Maximum milliseconds for a command; must be greater than zero. |
+| `tempFolder` | empty | Existing writable directory for scripts created from a `BufferedReader`. Empty uses `java.io.tmpdir`. |
+
+```java
+Map<String, String> config = new HashMap<>();
+config.put("maxWait", "30000");
+config.put("waitPause", "5");
+
+try (PowerShell powerShell = PowerShell.openSession().configuration(config)) {
+    // Use the session.
+}
+```
+
+Invalid values throw `IllegalArgumentException`. Settings are validated and published together, so a failed call leaves the previous configuration untouched.
+
+## Timeouts and broken sessions
+
+A timeout invalidates the session because pending output could otherwise be read by the next command. EOF, process termination, read/write failures and caller interruption also invalidate it.
+
+```java
+PowerShellResponse response = powerShell.executeCommand("Start-Sleep -Seconds 60");
+if (response.isTimeout()) {
+    powerShell.close();
+    PowerShell newSession = PowerShell.openSession();
+    // Use newSession and close it when finished.
+}
+```
+
+After invalidation, further commands throw `IllegalStateException`. Close the old session before opening another one.
+
+## Selecting the executable
+
+```java
+try (PowerShell powerShell = PowerShell.openSession("/usr/bin/pwsh")) {
+    // Use a custom executable name or path.
+}
+```
+
+A blank path throws `IllegalArgumentException`.
+
+## Executing scripts
+
+### Script path
+
+```java
+PowerShellResponse response = powerShell.executeScript(
+        "./scripts/example.ps1", "-Name 'value with spaces'");
+```
+
+The original file is executed directly, preserving `$PSScriptRoot` and relative references. Relative paths are resolved in the PowerShell session's current location. A bare filename automatically receives the current-directory prefix required by PowerShell.
+
+Paths are single-quoted and embedded single quotes are escaped. The `params` argument is raw PowerShell text; quote and escape parameter values appropriately. PowerShell determines the encoding of direct script files. For non-ASCII scripts on Windows PowerShell 5.1, use UTF-8 with BOM.
+
+A missing or invalid script normally produces `FAILURE`, not a transport error, and the session remains usable.
+
+### Script from a `BufferedReader`
+
+```java
+try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+        getClass().getResourceAsStream("/scripts/example.ps1"), StandardCharsets.UTF_8))) {
+    PowerShellResponse response = powerShell.executeScript(reader, "-Name 'value'");
+}
+```
+
+This variant is intended for resources packaged in a JAR. The content is copied to a temporary UTF-8 file with exactly one BOM and deleted after success or failure. The caller retains ownership of the reader. `$PSScriptRoot` points to the temporary directory and sibling resources are not copied automatically.
+
+## Output and hosting semantics
+
+Version 3.4.0 uses a dedicated PowerShell runspace for user commands, isolated from the protocol driver. User variables and functions do not collide with driver variables.
+
+The following behavior is intentional and important for compatibility:
+
+- Objects are formatted with `Out-String` in the driver runspace. Formatting can differ from an interactive console or from custom format settings in the user runspace.
+- `Invoke()` buffers output until the command completes. The API does not expose incremental streaming, and memory usage grows with the output size. Java still enforces `maxWait` and terminates the process on timeout.
+- Normal output is rendered first, followed by Error, Warning, Verbose, Debug and Information records. Their original interleaving is not preserved. Progress records are not rendered.
+- `FAILURE` is based on `HadErrors`, so any captured error can fail a command even if a later statement succeeds.
+- Line breaks belonging to command output, including trailing blank lines, are preserved. Only the protocol separator is removed.
+- An `exit` statement in the submitted command text is rewritten to an internal exception and produces `UNKNOWN` only if that branch executes. Defining a function containing `exit`, or placing it in a branch that does not execute, is allowed. `break` and `continue` keep their normal SDK behavior inside loops.
+- Indirect `exit` calls created at runtime with `[scriptblock]::Create`, `Invoke-Expression`, or inside an external `.ps1` file are not rewritten. They follow the SDK runspace semantics and might not terminate the host. Avoid `exit` in scripts; use `return` for normal completion or `throw` for failure.
+- Actual process termination, such as `[System.Environment]::Exit(7)` or a crash, produces an incomplete response with `UNKNOWN` and invalidates the session.
+
+On Windows, forced cleanup uses `taskkill.exe /T /F` for the PowerShell process tree and then terminates the `cmd.exe` wrapper. Java 8 has no portable process-tree API on Unix; only the direct process is guaranteed to be terminated there, so detached child processes can survive.
+
+Windows sessions currently start with `-ExecutionPolicy Bypass` for compatibility. Execute only trusted commands and scripts.
+
+## Build and test
+
+```bash
+mvn clean verify
+```
+
+The build runs unit and real-PowerShell functional tests, packages sources and Javadoc, and checks JaCoCo coverage (minimum 60% lines and 50% branches). CI covers JDK 8, 11, 17 and 21 on Ubuntu, Windows and macOS, with an additional pwsh pass on Windows. CI fails for missing reports, skipped tests or test failures.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [CHANGELOG](CHANGELOG.md).
