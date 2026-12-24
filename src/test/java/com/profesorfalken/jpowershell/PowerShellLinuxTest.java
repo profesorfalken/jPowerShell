@@ -16,7 +16,6 @@ package com.profesorfalken.jpowershell;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.BeforeClass;
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.io.File;
@@ -165,21 +164,29 @@ public class PowerShellLinuxTest {
         }
     }
 
-    /**
-     * executeSingleCommand opens, executes and closes in a single call.
-     * <p>
-     * Note: it calls {@code PowerShell.openSession()} without a path, which on Linux
-     * looks for a binary named {@code powershell}. As it does not exist, the exception
-     * is logged and the method returns {@code null} instead of throwing it.
-     */
+    /** executeSingleCommand opens, executes and closes in a single call. */
     @Test
-    @Ignore("executeSingleCommand cannot receive a custom executable: returns null on Linux")
     public void testExecuteSingleCommand() {
         PowerShellResponse response = PowerShell.executeSingleCommand("Write-Output 'single'");
 
         Assert.assertNotNull("Null response", response);
-        Assert.assertTrue("Unexpected output: " + response.getCommandOutput(),
-                response.getCommandOutput().contains("single"));
+        Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+        Assert.assertEquals("single" + System.lineSeparator(), response.getCommandOutput());
+    }
+
+    @Test
+    public void testExecuteSingleCommandWithCustomExecutable() {
+        PowerShellResponse response = PowerShell.executeSingleCommand(
+                "Write-Output 'custom'", TestShell.executable());
+
+        Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+        Assert.assertEquals("custom" + System.lineSeparator(), response.getCommandOutput());
+    }
+
+    @Test(expected = PowerShellNotAvailableException.class)
+    public void testExecuteSingleCommandPropagatesStartFailure() {
+        PowerShell.executeSingleCommand("Write-Output 'unreachable'",
+                "/path/that/does/not/contain/pwsh");
     }
 
     /**
@@ -198,21 +205,6 @@ public class PowerShellLinuxTest {
         Assert.assertTrue("openSession took " + elapsed + " ms", elapsed < 2000L);
     }
 
-    /**jPowerShell feature/linux-tests-central-portal ✗ mvn -v | head -3
-     /home/javier/Dev/github/.pwsh/pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString(); $PWD'
-     Apache Maven 3.10.0 (c43a36b8d67be7e0805a411bc0898af1a51f5472)
-     Maven home: /usr/share/java/maven
-     Java version: 27.0.1.0.2, vendor: Eclipse Adoptium, runtime: /home/javier/.local/share/mise/installs/java/27.0.1+0
-     7.6.9
-
-     Path
-     ----
-     /home/javier/Dev/github/jPowerShell
-     * Known bug (issue #11): a command that writes nothing waits for the whole maxWait
-     * and is reported as a timeout, even though it finished successfully.
-     * <p>
-     * Documented with @Ignore so the fix has a test waiting for it.
-     */
     @Test
     public void testCommandWithoutOutput() {
         try (PowerShell powerShell = openSession()) {
@@ -277,6 +269,35 @@ public class PowerShellLinuxTest {
 
             String newLine = System.lineSeparator();
             Assert.assertEquals("42" + newLine + "function-ok" + newLine, response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testChainInvokesEveryHandler() {
+        try (PowerShell powerShell = openSession()) {
+            java.util.List<String> calls = new java.util.ArrayList<>();
+            powerShell.executeCommandAndChain("Write-Output 'chain'",
+                    response -> calls.add("first"),
+                    response -> calls.add("second"));
+
+            Assert.assertEquals(java.util.Arrays.asList("first", "second"), calls);
+        }
+    }
+
+    @Test
+    public void testChainDoesNotHideHandlerFailures() {
+        try (PowerShell powerShell = openSession()) {
+            try {
+                powerShell.executeCommandAndChain("Write-Output 'chain'", response -> {
+                    throw new IllegalStateException("callback");
+                });
+                Assert.fail("The callback failure should reach the caller");
+            } catch (IllegalStateException ex) {
+                Assert.assertEquals("callback", ex.getMessage());
+            }
+
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'still-alive'").getCommandStatus());
         }
     }
 }

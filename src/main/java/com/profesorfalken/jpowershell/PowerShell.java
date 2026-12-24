@@ -59,7 +59,7 @@ public class PowerShell implements AutoCloseable {
 
     //Default PowerShell executable path
     private static final String DEFAULT_WIN_EXECUTABLE = "powershell.exe";
-    private static final String DEFAULT_LINUX_EXECUTABLE = "powershell";
+    private static final String DEFAULT_UNIX_EXECUTABLE = "pwsh";
 
     // Config values
     private int waitPause = 5;
@@ -137,7 +137,12 @@ public class PowerShell implements AutoCloseable {
         // Start with default configuration
         powerShell.configuration(null);
 
-        String powerShellExecutablePath = customPowerShellExecutablePath == null ? (OSDetector.isWindows() ? DEFAULT_WIN_EXECUTABLE : DEFAULT_LINUX_EXECUTABLE) : customPowerShellExecutablePath;
+        if (customPowerShellExecutablePath != null && customPowerShellExecutablePath.trim().isEmpty()) {
+            throw new IllegalArgumentException("PowerShell executable path cannot be blank");
+        }
+        String powerShellExecutablePath = customPowerShellExecutablePath == null
+                ? (OSDetector.isWindows() ? DEFAULT_WIN_EXECUTABLE : DEFAULT_UNIX_EXECUTABLE)
+                : customPowerShellExecutablePath;
 
         return powerShell.initialize(powerShellExecutablePath);
     }
@@ -294,21 +299,32 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Execute a single command in PowerShell console and gets result
+     * Executes one command in a new session using the default PowerShell executable.
      *
      * @param command the command to execute
-     * @return response with the output of the command
+     * @return response with the output and status of the command
+     * @throws PowerShellNotAvailableException if PowerShell cannot be started
      */
     public static PowerShellResponse executeSingleCommand(String command) {
-        PowerShellResponse response = null;
+        return executeSingleCommand(command, null);
+    }
 
-        try (PowerShell session = PowerShell.openSession()) {
-            response = session.executeCommand(command);
-        } catch (PowerShellNotAvailableException ex) {
-            logger.log(Level.SEVERE, "PowerShell not available", ex);
+    /**
+     * Executes one command in a new session using a custom PowerShell executable.
+     *
+     * @param command the command to execute
+     * @param customPowerShellExecutablePath executable name or path, or {@code null} for the default
+     * @return response with the output and status of the command
+     * @throws PowerShellNotAvailableException if PowerShell cannot be started
+     */
+    public static PowerShellResponse executeSingleCommand(String command,
+                                                           String customPowerShellExecutablePath) {
+        if (command == null) {
+            throw new IllegalArgumentException("Command cannot be null");
         }
-
-        return response;
+        try (PowerShell session = PowerShell.openSession(customPowerShellExecutablePath)) {
+            return session.executeCommand(command);
+        }
     }
 
     /**
@@ -316,27 +332,23 @@ public class PowerShell implements AutoCloseable {
      * <p>
      * This method allows also to optionally handle the response in a closure
      *
-     * @param command  the command to execute
-     * @param response optionally, the response can be handled in a closure
+     * @param command         the command to execute
+     * @param responseHandlers optional callbacks; every callback receives the same response
      * @return The {@link PowerShell} instance
      */
-    public PowerShell executeCommandAndChain(String command, PowerShellResponseHandler... response) {
+    public PowerShell executeCommandAndChain(String command, PowerShellResponseHandler... responseHandlers) {
         PowerShellResponse powerShellResponse = executeCommand(command);
 
-        if (response.length > 0) {
-            handleResponse(response[0], powerShellResponse);
+        if (responseHandlers != null) {
+            for (PowerShellResponseHandler handler : responseHandlers) {
+                if (handler == null) {
+                    throw new IllegalArgumentException("Response handler cannot be null");
+                }
+                handler.handle(powerShellResponse);
+            }
         }
 
         return this;
-    }
-
-    // Handle response in callback way
-    private void handleResponse(PowerShellResponseHandler response, PowerShellResponse powerShellResponse) {
-        try {
-            response.handle(powerShellResponse);
-        } catch (Exception ex) {
-            logger.log(Level.SEVERE, "PowerShell not available", ex);
-        }
     }
 
     /**

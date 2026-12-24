@@ -16,8 +16,8 @@
 package com.profesorfalken.jpowershell;
 
 /**
- * Custom checked exception produced when the Powershell executable cannot
- * be found
+ * Unchecked exception produced when the PowerShell executable cannot be started
+ * or the initial console handshake fails.
  *
  * @author Javier Garcia Alonso
  */
