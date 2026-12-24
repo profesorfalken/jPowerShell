@@ -238,7 +238,7 @@ public class PowerShellLinuxTest {
             Assert.assertTrue(response.isError());
             Assert.assertFalse(response.isTimeout());
             Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
-            Assert.assertTrue(response.getCommandOutput().contains("before"));
+            Assert.assertEquals("before" + System.lineSeparator(), response.getCommandOutput());
 
             try {
                 powerShell.executeCommand("Write-Output 'after'");
@@ -298,6 +298,118 @@ public class PowerShellLinuxTest {
 
             Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
                     powerShell.executeCommand("Write-Output 'still-alive'").getCommandStatus());
+        }
+    }
+
+    @Test
+    public void testReturnCompletesNormallyAndSessionRecovers() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "Write-Output 'before-return'; return; Write-Output 'after'");
+
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("before-return" + System.lineSeparator(), response.getCommandOutput());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'next'").getCommandStatus());
+        }
+    }
+
+    @Test
+    public void testBreakFailsClosedAndInvalidatesSession() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand("break");
+
+            Assert.assertTrue(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
+    public void testDriverVariablesDoNotAccumulate() {
+        try (PowerShell powerShell = openSession()) {
+            for (int i = 0; i < 5; i++) {
+                PowerShellResponse response = powerShell.executeCommand(
+                        "(Get-Variable -Name '__jpwsStatus*','__jpwsCommand*' | Measure-Object).Count");
+
+                Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+                Assert.assertEquals("2" + System.lineSeparator(), response.getCommandOutput());
+            }
+        }
+    }
+
+    @Test
+    public void testProtocolCannotBeHijackedByUserFunctions() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "function Write-Output { throw 'hijacked output' }; "
+                            + "function Remove-Variable { throw 'hijacked remove' }");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+
+            response = powerShell.executeCommand("[System.Console]::Out.WriteLine('safe')");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("safe" + System.lineSeparator(), response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testWriteFailureIsReportedImmediately() throws Exception {
+        try (PowerShell powerShell = openSession()) {
+            java.io.OutputStream failing = new java.io.OutputStream() {
+                @Override
+                public void write(int value) throws java.io.IOException {
+                    throw new java.io.IOException("write failure");
+                }
+            };
+
+            PowerShellResponse response = executeWithWriter(powerShell, failing);
+
+            Assert.assertTrue(response.isError());
+            Assert.assertFalse(response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
+    public void testFlushFailureIsReportedImmediately() throws Exception {
+        try (PowerShell powerShell = openSession()) {
+            java.io.OutputStream failing = new java.io.ByteArrayOutputStream() {
+                @Override
+                public void flush() throws java.io.IOException {
+                    throw new java.io.IOException("flush failure");
+                }
+            };
+
+            PowerShellResponse response = executeWithWriter(powerShell, failing);
+
+            Assert.assertTrue(response.isError());
+            Assert.assertFalse(response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    private static PowerShellResponse executeWithWriter(PowerShell powerShell,
+                                                         java.io.OutputStream output) throws Exception {
+        java.lang.reflect.Field field = PowerShell.class.getDeclaredField("commandWriter");
+        field.setAccessible(true);
+        java.io.BufferedWriter original = (java.io.BufferedWriter) field.get(powerShell);
+        field.set(powerShell, new java.io.BufferedWriter(new java.io.OutputStreamWriter(output)));
+        try {
+            return powerShell.executeCommand("Write-Output 'unreachable'");
+        } finally {
+            field.set(powerShell, original);
+        }
+    }
+
+    private static void assertSessionBroken(PowerShell powerShell) {
+        try {
+            powerShell.executeCommand("Write-Output 'after'");
+            Assert.fail("A broken session must not execute more commands");
+        } catch (IllegalStateException expected) {
+            Assert.assertTrue(expected.getMessage().contains("no longer usable"));
         }
     }
 }

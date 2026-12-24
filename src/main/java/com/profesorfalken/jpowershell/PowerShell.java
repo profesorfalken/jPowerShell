@@ -238,7 +238,7 @@ public class PowerShell implements AutoCloseable {
         // Writing in another thread keeps the timeout effective even when a large
         // command blocks because the operating system pipe is full.
         String commandToWrite = createDriverCommand(command, id, marker);
-        threadpool.submit(() -> {
+        Future<?> writerResult = threadpool.submit(() -> {
             try {
                 commandWriter.write(commandToWrite);
                 commandWriter.newLine();
@@ -250,22 +250,33 @@ public class PowerShell implements AutoCloseable {
             }
         });
 
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWait);
         PowerShellResponse response;
         try {
             response = result.get(maxWait, TimeUnit.MILLISECONDS);
+            if (!response.isError()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    throw new TimeoutException("Timed out waiting for the command writer");
+                }
+                writerResult.get(remaining, TimeUnit.NANOSECONDS);
+            }
         } catch (TimeoutException ex) {
-            result.cancel(true);
             response = PowerShellResponse.error("", true);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            result.cancel(true);
             response = PowerShellResponse.error("", false);
         } catch (ExecutionException ex) {
-            result.cancel(true);
             logger.log(Level.SEVERE, "Unexpected error when processing PowerShell command", ex);
             response = PowerShellResponse.error("", false);
         } finally {
             commandProcessor.close();
+            if (!result.isDone()) {
+                result.cancel(true);
+            }
+            if (!writerResult.isDone()) {
+                writerResult.cancel(true);
+            }
         }
 
         if (response.isError()) {
@@ -288,14 +299,15 @@ public class PowerShell implements AutoCloseable {
         String commandVariable = "$" + commandName;
 
         return statusVariable + " = 'UNKNOWN'; try { "
-                + commandVariable + " = [scriptblock]::Create([Text.Encoding]::UTF8.GetString("
-                + "[Convert]::FromBase64String('" + encoded + "'))); "
-                + ". " + commandVariable + "; " + statusVariable + " = $?; "
-                + "} catch { [Console]::Error.WriteLine($_.ToString()); "
+                + commandVariable + " = [System.Management.Automation.ScriptBlock]::Create("
+                + "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('"
+                + encoded + "'))); . " + commandVariable + "; " + statusVariable + " = $?; "
+                + "} catch { [System.Console]::Error.WriteLine($_.ToString()); "
                 + statusVariable + " = $false } finally { "
-                + "Write-Output ''; Write-Output ('" + marker + ":' + " + statusVariable + "); "
-                + "Remove-Variable -Name '" + statusName + "','" + commandName
-                + "' -ErrorAction SilentlyContinue }";
+                + "[System.Console]::Out.WriteLine(); "
+                + "[System.Console]::Out.WriteLine('" + marker + ":' + " + statusVariable + "); "
+                + "$ExecutionContext.SessionState.PSVariable.Remove('" + statusName + "'); "
+                + "$ExecutionContext.SessionState.PSVariable.Remove('" + commandName + "') }";
     }
 
     /**

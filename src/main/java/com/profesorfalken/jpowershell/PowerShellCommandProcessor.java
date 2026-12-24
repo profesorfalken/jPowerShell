@@ -36,8 +36,6 @@ class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
                     + "|\u001B\\][^\u0007]*\u0007"
                     + "|\u001B[()][A-Za-z0-9]");
 
-    private static final int READ_BUFFER_SIZE = 8192;
-
     private final BufferedReader reader;
     private final Process process;
     private final int waitPause;
@@ -55,25 +53,28 @@ class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
     public PowerShellResponse call() throws InterruptedException {
         StringBuilder rawOutput = new StringBuilder();
         int searchOffset = 0;
+        boolean trailerComplete = false;
 
         try {
-            char[] buffer = new char[READ_BUFFER_SIZE];
             while (!closed) {
                 if (!reader.ready() && process.isAlive()) {
                     Thread.sleep(waitPause);
                     continue;
                 }
 
-                int read = reader.read(buffer, 0, buffer.length);
+                // Read only one character from the shared buffer. A bulk read can consume
+                // bytes belonging to the next response even when the marker already arrived.
+                int read = reader.read();
                 if (read < 0) {
                     break;
                 }
-                rawOutput.append(buffer, 0, read);
+                rawOutput.append((char) read);
 
                 int markerIndex = rawOutput.indexOf(marker, searchOffset);
                 if (markerIndex >= 0) {
-                    if (hasLineBreakAfter(rawOutput, markerIndex + marker.length())) {
+                    if (hasCompleteTrailerLine(rawOutput, markerIndex + marker.length())) {
                         // The status is after the marker: wait for its complete line too.
+                        trailerComplete = true;
                         break;
                     }
                     searchOffset = markerIndex;
@@ -90,28 +91,32 @@ class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
 
         String output = clean(rawOutput.toString());
         int markerIndex = output.indexOf(marker);
-        if (markerIndex < 0) {
-            return PowerShellResponse.error(output, false);
+        String commandOutput = output;
+        if (markerIndex >= 0) {
+            // Remove exactly the separator written by the driver for every complete
+            // marker, including UNKNOWN and malformed statuses.
+            commandOutput = removeLastLineBreak(output.substring(0, markerIndex));
+        }
+        if (!trailerComplete || markerIndex < 0) {
+            return PowerShellResponse.error(commandOutput, false);
         }
 
         PowerShellCommandStatus status = readStatus(output, markerIndex);
         if (status == PowerShellCommandStatus.UNKNOWN) {
-            return PowerShellResponse.error(output.substring(0, markerIndex), false);
+            return PowerShellResponse.error(commandOutput, false);
         }
-
-        String commandOutput = output.substring(0, markerIndex);
-        // Remove exactly the separator written by the driver. Every line break
-        // belonging to the user output is preserved.
-        commandOutput = removeLastLineBreak(commandOutput);
-
         return new PowerShellResponse(false, commandOutput, false, status);
     }
 
-    private static boolean hasLineBreakAfter(StringBuilder output, int offset) {
+    private static boolean hasCompleteTrailerLine(StringBuilder output, int offset) {
         for (int i = offset; i < output.length(); i++) {
             char current = output.charAt(i);
-            if (current == '\r' || current == '\n') {
+            if (current == '\n') {
                 return true;
+            }
+            if (current == '\r') {
+                // Do not leave the LF of a split CRLF for the next response.
+                return i + 1 < output.length();
             }
         }
         return false;

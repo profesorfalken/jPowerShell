@@ -58,7 +58,7 @@ public class MarkerProtocolTest {
     @Test
     public void markerCanBeSplitAcrossReads() throws Exception {
         String raw = "first\nsecond\n\n" + MARKER + ":True\n";
-        BufferedReader reader = new BufferedReader(new ChunkedReader(raw, 3));
+        BufferedReader reader = new BufferedReader(new ChunkedReader(raw, 3), 1);
 
         PowerShellResponse response = processor(reader, true).call();
 
@@ -69,13 +69,32 @@ public class MarkerProtocolTest {
     @Test
     public void statusCanArriveInReadsAfterTheMarker() throws Exception {
         String raw = "out\n\n" + MARKER + ":True\n";
-        BufferedReader reader = new BufferedReader(new ChunkedReader(raw, 1));
+        BufferedReader reader = new BufferedReader(new ChunkedReader(raw, 1), 1);
 
         PowerShellResponse response = processor(reader, true).call();
 
         Assert.assertFalse(response.isError());
         Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
         Assert.assertEquals("out\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void splitCrlfDoesNotContaminateTheNextResponse() throws Exception {
+        String esc = "\u001B";
+        String raw = "one\r\n\r\n" + MARKER + ":True\r\n" + esc + "[?1h"
+                + "two\r\n\r\n" + MARKER + ":False\r\n";
+        ChunkedReader chunks = new ChunkedReader(raw, 1);
+        BufferedReader reader = new BufferedReader(chunks, 1);
+
+        PowerShellResponse first = processor(reader, true).call();
+        PowerShellResponse second = processor(reader, true).call();
+
+        Assert.assertEquals(PowerShellCommandStatus.SUCCESS, first.getCommandStatus());
+        Assert.assertEquals("one\r\n", first.getCommandOutput());
+        Assert.assertEquals("Second response: error=" + second.isError() + ", output="
+                        + second.getCommandOutput().replace("\r", "\\r").replace("\n", "\\n"),
+                PowerShellCommandStatus.FAILURE, second.getCommandStatus());
+        Assert.assertEquals("two\r\n", second.getCommandOutput());
     }
 
     @Test
@@ -94,6 +113,25 @@ public class MarkerProtocolTest {
 
         Assert.assertTrue(response.isError());
         Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("out\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void unknownStatusAlsoRemovesTheProtocolSeparator() throws Exception {
+        PowerShellResponse response = response("before\n\n" + MARKER + ":UNKNOWN\n", true);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("before\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void truncatedCrlfTrailerIsAnError() throws Exception {
+        PowerShellResponse response = response("out\n\n" + MARKER + ":True\r", false);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("out\n", response.getCommandOutput());
     }
 
     @Test
