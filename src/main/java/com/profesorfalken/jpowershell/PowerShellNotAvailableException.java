@@ -23,6 +23,8 @@ package com.profesorfalken.jpowershell;
  */
 public class PowerShellNotAvailableException extends RuntimeException {
 
+    private static final long serialVersionUID = 1L;
+
     PowerShellNotAvailableException(String message) {
         super(message);
     }
