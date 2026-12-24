@@ -386,27 +386,31 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Executes a command and invokes optional callbacks in order. Every callback receives
-     * the same response. If a callback throws, later callbacks are skipped and the exception
-     * propagates to the caller.
+     * Allows to chain command executions providing a more fluent API.<p>
+     * <p>
+     * This method allows also to optionally handle the response in a closure
      *
-     * @param command         the command to execute
-     * @param responseHandlers optional callbacks invoked in order
+     * @param command  the command to execute
+     * @param response optionally, the response can be handled in a closure
      * @return The {@link PowerShell} instance
      */
-    public PowerShell executeCommandAndChain(String command, PowerShellResponseHandler... responseHandlers) {
+    public PowerShell executeCommandAndChain(String command, PowerShellResponseHandler... response) {
         PowerShellResponse powerShellResponse = executeCommand(command);
 
-        if (responseHandlers != null) {
-            for (PowerShellResponseHandler handler : responseHandlers) {
-                if (handler == null) {
-                    throw new IllegalArgumentException("Response handler cannot be null");
-                }
-                handler.handle(powerShellResponse);
-            }
+        if (response.length > 0) {
+            handleResponse(response[0], powerShellResponse);
         }
 
         return this;
+    }
+
+    // Handle response in callback way
+    private void handleResponse(PowerShellResponseHandler response, PowerShellResponse powerShellResponse) {
+        try {
+            response.handle(powerShellResponse);
+        } catch (Exception ex) {
+            logger.log(Level.SEVERE, "PowerShell not available", ex);
+        }
     }
 
     /**

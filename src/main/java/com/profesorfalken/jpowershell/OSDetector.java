@@ -13,43 +13,28 @@
  */
 package com.profesorfalken.jpowershell;
 
-import java.util.Locale;
-
-/** Detects the operating system using stable, locale-independent names. */
+/**
+ * Detects used OS
+ *
+ * @author Javier Garcia Alonso
+ */
 class OSDetector {
 
-    private static final String OS = normalize(System.getProperty("os.name", ""));
-
-    private OSDetector() {
-    }
+    private static final String OS = System.getProperty("os.name").toLowerCase();
 
     public static boolean isWindows() {
-        return isWindows(OS);
-    }
-
-    static boolean isWindows(String osName) {
-        return normalize(osName).startsWith("windows");
+        return (OS.contains("win"));
     }
 
     public static boolean isMac() {
-        return isMac(OS);
-    }
-
-    static boolean isMac(String osName) {
-        String normalized = normalize(osName);
-        return normalized.contains("mac") || normalized.contains("darwin");
+        return (OS.contains("mac"));
     }
 
     public static boolean isUnix() {
-        String normalized = normalize(OS);
-        return normalized.contains("nix") || normalized.contains("nux") || normalized.contains("aix");
+        return (OS.contains("nix") || OS.contains("nux") || OS.contains("aix"));
     }
 
     public static boolean isSolaris() {
-        return normalize(OS).contains("sunos");
-    }
-
-    private static String normalize(String osName) {
-        return osName == null ? "" : osName.toLowerCase(Locale.ROOT);
+        return (OS.contains("sunos"));
     }
 }

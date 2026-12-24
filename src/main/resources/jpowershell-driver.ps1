@@ -38,34 +38,6 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
             }
             $__jpwsStatus = $false
         } else {
-            # Replace exit statements from the end so AST offsets remain valid. Environment.Exit
-            # cannot be caught by user code; only an executed branch terminates the process.
-            $__jpwsAllExits = @($__jpwsAst.FindAll({
-                param($__jpwsNode)
-                $__jpwsNode -is [System.Management.Automation.Language.ExitStatementAst]
-            }, $true))
-            # Keep only outermost exits; nested extents would otherwise overlap after replacement.
-            $__jpwsExits = @()
-            foreach ($__jpwsExit in $__jpwsAllExits) {
-                $__jpwsContained = $false
-                foreach ($__jpwsOther in $__jpwsAllExits) {
-                    if ($__jpwsOther.Extent.StartOffset -lt $__jpwsExit.Extent.StartOffset -and
-                        $__jpwsOther.Extent.EndOffset -ge $__jpwsExit.Extent.EndOffset) {
-                        $__jpwsContained = $true
-                        break
-                    }
-                }
-                if (-not $__jpwsContained) { $__jpwsExits += $__jpwsExit }
-            }
-            for ($__jpwsIndex = $__jpwsExits.Count - 1; $__jpwsIndex -ge 0; $__jpwsIndex--) {
-                $__jpwsStart = $__jpwsExits[$__jpwsIndex].Extent.StartOffset
-                $__jpwsLength = $__jpwsExits[$__jpwsIndex].Extent.EndOffset - $__jpwsStart
-                # The original expression and exit code are intentionally not preserved:
-                # Java exposes UNKNOWN and invalidates the session instead of a process code.
-                $__jpwsText = $__jpwsText.Remove($__jpwsStart, $__jpwsLength).Insert(
-                    $__jpwsStart, '[System.Environment]::Exit(0)')
-            }
-
             $__jpwsPs = [System.Management.Automation.PowerShell]::Create()
             $__jpwsPs.Runspace = $__jpwsRunspace
             [void]$__jpwsPs.AddScript($__jpwsText)

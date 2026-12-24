@@ -343,22 +343,16 @@ public class PowerShellIntegrationTest {
     }
 
     @Test
-    public void testProcessExitIsAnIncompleteResponse() {
+    public void testExitStatementUsesSdkRunspaceSemantics() {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand(
                     "Write-Output 'before'; $__jpwsStatus = $true; exit 7");
 
-            Assert.assertTrue(response.isError());
-            Assert.assertFalse(response.isTimeout());
-            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
-            Assert.assertEquals("", response.getCommandOutput());
-
-            try {
-                powerShell.executeCommand("Write-Output 'after'");
-                Assert.fail("A broken session must not execute more commands");
-            } catch (IllegalStateException expected) {
-                Assert.assertTrue(expected.getMessage().contains("no longer usable"));
-            }
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("before" + System.lineSeparator(), response.getCommandOutput());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'after'").getCommandStatus());
         }
     }
 
@@ -369,6 +363,20 @@ public class PowerShellIntegrationTest {
 
             Assert.assertTrue(response.isError());
             Assert.assertFalse(response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
+    public void testConsoleInputIsNotSupported() {
+        Map<String, String> config = new HashMap<>();
+        config.put("maxWait", "500");
+        try (PowerShell powerShell = TestShell.open().configuration(config)) {
+            PowerShellResponse response = powerShell.executeCommand("[Console]::In.ReadLine()");
+
+            Assert.assertTrue(response.isError());
+            Assert.assertTrue(response.isTimeout());
             Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
             assertSessionBroken(powerShell);
         }
@@ -409,31 +417,14 @@ public class PowerShellIntegrationTest {
     }
 
     @Test
-    public void testChainInvokesEveryHandler() {
+    public void testChainKeepsOriginalFirstHandlerBehavior() {
         try (PowerShell powerShell = openSession()) {
             java.util.List<String> calls = new java.util.ArrayList<>();
             powerShell.executeCommandAndChain("Write-Output 'chain'",
                     response -> calls.add("first"),
                     response -> calls.add("second"));
 
-            Assert.assertEquals(java.util.Arrays.asList("first", "second"), calls);
-        }
-    }
-
-    @Test
-    public void testChainDoesNotHideHandlerFailures() {
-        try (PowerShell powerShell = openSession()) {
-            try {
-                powerShell.executeCommandAndChain("Write-Output 'chain'", response -> {
-                    throw new IllegalStateException("callback");
-                });
-                Assert.fail("The callback failure should reach the caller");
-            } catch (IllegalStateException ex) {
-                Assert.assertEquals("callback", ex.getMessage());
-            }
-
-            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
-                    powerShell.executeCommand("Write-Output 'still-alive'").getCommandStatus());
+            Assert.assertEquals(java.util.Collections.singletonList("first"), calls);
         }
     }
 
@@ -468,7 +459,7 @@ public class PowerShellIntegrationTest {
     }
 
     @Test
-    public void testExitOnlyFailsWhenItsBranchIsExecuted() {
+    public void testExitInsideFunctionUsesSdkRunspaceSemantics() {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand(
                     "function f { exit 7 }; if ($false) { exit 7 }; Write-Output 'safe'");
@@ -476,46 +467,71 @@ public class PowerShellIntegrationTest {
             Assert.assertEquals("safe" + System.lineSeparator(), response.getCommandOutput());
 
             response = powerShell.executeCommand("f");
-            Assert.assertTrue(response.isError());
-            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
-            assertSessionBroken(powerShell);
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'after'").getCommandStatus());
         }
     }
 
     @Test
-    public void testExitCannotBeCaughtByUserCode() {
+    public void testExitInsideTryUsesSdkRunspaceSemantics() {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand(
                     "try { exit 7 } catch { Write-Output 'caught' }");
 
-            Assert.assertTrue(response.isError());
-            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
-            assertSessionBroken(powerShell);
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("", response.getCommandOutput());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'after'").getCommandStatus());
         }
     }
 
     @Test
-    public void testExitWithPipelineTerminatesInsteadOfReturningFailure() {
+    public void testExitWithPipelineUsesSdkRunspaceSemantics() {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand(
                     "try { exit 7 | Out-Null } catch { Write-Output 'caught' }");
 
-            Assert.assertTrue("status=" + response.getCommandStatus() + ", output="
-                    + response.getCommandOutput(), response.isError());
-            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
-            assertSessionBroken(powerShell);
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("", response.getCommandOutput());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'after'").getCommandStatus());
         }
     }
 
     @Test
-    public void testNestedExitTerminatesInsteadOfReturningFailure() {
+    public void testNestedExitUsesSdkRunspaceSemantics() {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand(
                     "try { exit $(exit 7) } catch { Write-Output 'caught' }");
 
-            Assert.assertTrue(response.isError());
-            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
-            assertSessionBroken(powerShell);
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'after'").getCommandStatus());
+        }
+    }
+
+    @Test
+    public void testExternalScriptExitUsesSdkRunspaceSemantics() throws Exception {
+        File script = File.createTempFile("jpws-exit-semantics", ".ps1");
+        try {
+            Files.write(script.toPath(), "Write-Output 'script-before'; exit 7\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            try (PowerShell powerShell = openSession()) {
+                PowerShellResponse response = powerShell.executeScript(script.getAbsolutePath());
+
+                Assert.assertFalse(response.isError());
+                Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+                Assert.assertEquals("script-before" + System.lineSeparator(), response.getCommandOutput());
+                Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                        powerShell.executeCommand("Write-Output 'after'").getCommandStatus());
+            }
+        } finally {
+            Files.deleteIfExists(script.toPath());
         }
     }
 

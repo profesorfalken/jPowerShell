@@ -25,15 +25,15 @@ public class PowerShellCodepageTest {
         Assert.assertEquals("850", PowerShellCodepage.getIdentifierByCodePageName("ibm850"));
         Assert.assertEquals("1200", PowerShellCodepage.getIdentifierByCodePageName("utf-16"));
 
-        Assert.assertEquals("utf-8", PowerShellCodepage.getCodePageNameByIdentifier("65001"));
-        Assert.assertEquals("windows-1252", PowerShellCodepage.getCodePageNameByIdentifier("1252"));
-        Assert.assertEquals("ibm850", PowerShellCodepage.getCodePageNameByIdentifier("850"));
+        Assert.assertEquals("utf-8", PowerShellCodepage.getCodePageNameByIdetifier("65001"));
+        Assert.assertEquals("windows-1252", PowerShellCodepage.getCodePageNameByIdetifier("1252"));
+        Assert.assertEquals("ibm850", PowerShellCodepage.getCodePageNameByIdetifier("850"));
     }
 
     @Test
     public void unknownCharsetFallsBackToUtf8() {
         Assert.assertEquals("65001", PowerShellCodepage.getIdentifierByCodePageName("not-a-charset"));
         Assert.assertEquals("65001", PowerShellCodepage.getIdentifierByCodePageName(null));
-        Assert.assertNull(PowerShellCodepage.getCodePageNameByIdentifier("not-a-codepage"));
+        Assert.assertNull(PowerShellCodepage.getCodePageNameByIdetifier("not-a-codepage"));
     }
 }

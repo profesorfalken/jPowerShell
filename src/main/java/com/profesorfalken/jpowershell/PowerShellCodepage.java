@@ -188,7 +188,7 @@ class PowerShellCodepage {
      * @param cpIdentifier encoding value
      * @return String The codepage name
      */
-    public static String getCodePageNameByIdentifier(String cpIdentifier) {
+    public static String getCodePageNameByIdetifier(String cpIdentifier) {
         return codePages.get(cpIdentifier);
     }
 

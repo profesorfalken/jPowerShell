@@ -15,22 +15,36 @@ A small Java API for executing PowerShell commands and scripts. It supports one-
   - Windows: `powershell.exe` (Windows PowerShell 5.1) by default; `pwsh` can be selected explicitly.
   - Linux and macOS: `pwsh` by default.
 
+## Upgrading from 3.3.1
+
+Version 4.0.0 is a major release because it changes response and execution semantics:
+
+- `PowerShellResponse` now exposes `getCommandStatus()` and distinguishes command failures from incomplete transport responses. `isLastCommandInError()` is deprecated and fails closed for `UNKNOWN`.
+- Invalid configuration values throw `IllegalArgumentException` instead of being logged and partially applied.
+- A missing script normally returns `FAILURE` while keeping the session usable, instead of the previous local error response.
+- Hosting, formatting, buffering, stream ordering and `exit` follow the dedicated runspace semantics described below.
+
+Compatibility clarifications:
+
+- `PowerShellNotAvailableException` was already an unchecked `RuntimeException` in 3.3.1; only its documentation was corrected.
+- `executeCommandAndChain` retains the original first-handler behavior.
+
 ## Installation
 
-> **Release status:** this source tree prepares version 3.4.0. The Maven Central coordinates below become valid only after the maintainers publish that version; this branch does not publish artifacts by itself.
+> **Release status:** this source tree prepares version 4.0.0. The Maven Central coordinates below become valid only after the maintainers publish that version; this branch does not publish artifacts by itself.
 
 ```xml
 <dependency>
   <groupId>com.profesorfalken</groupId>
   <artifactId>jPowerShell</artifactId>
-  <version>3.4.0</version>
+  <version>4.0.0</version>
 </dependency>
 ```
 
 The JAR can also be downloaded directly from Maven Central:
 
 ```text
-https://repo1.maven.org/maven2/com/profesorfalken/jPowerShell/3.4.0/jPowerShell-3.4.0.jar
+https://repo1.maven.org/maven2/com/profesorfalken/jPowerShell/4.0.0/jPowerShell-4.0.0.jar
 ```
 
 ## Quick start
@@ -67,7 +81,7 @@ Always close a session. Try-with-resources releases the process, worker threads 
 
 - `SUCCESS`: the command completed without errors in the captured error stream.
 - `FAILURE`: PowerShell reported a parsing, execution, non-terminating or native-command error. The session can normally be reused.
-- `UNKNOWN`: no trustworthy result was received. Timeout, EOF, broken pipes, interruption and an executed `exit` statement use this state and invalidate the session.
+- `UNKNOWN`: no trustworthy result was received. Timeout, EOF, broken pipes, interruption and actual process termination use this state and invalidate the session.
 
 A local error, such as a blank script path or a temporary-file write failure, also returns `isError() == true` and `UNKNOWN`, but does not invalidate an otherwise healthy session.
 
@@ -95,7 +109,7 @@ try (PowerShell powerShell = PowerShell.openSession()) {
 }
 ```
 
-Callbacks are invoked in order and each receives the same response. If a callback throws, later callbacks are skipped and the exception propagates to the caller instead of being hidden.
+For compatibility with 3.3.1, only the first supplied callback is used. Callback exceptions are logged by the library, as in the original API.
 
 ## Configuration
 
@@ -176,7 +190,7 @@ This variant is intended for resources packaged in a JAR. The content is copied 
 
 ## Output and hosting semantics
 
-Version 3.4.0 uses a dedicated PowerShell runspace for user commands, isolated from the protocol driver. User variables and functions do not collide with driver variables.
+Version 4.0.0 uses a dedicated PowerShell runspace for user commands, isolated from the protocol driver. User variables and functions do not collide with driver variables.
 
 The following behavior is intentional and important for compatibility:
 
@@ -185,9 +199,14 @@ The following behavior is intentional and important for compatibility:
 - Normal output is rendered first, followed by Error, Warning, Verbose, Debug and Information records. Their original interleaving is not preserved. Progress records are not rendered.
 - `FAILURE` is based on `HadErrors`, so any captured error can fail a command even if a later statement succeeds.
 - Line breaks belonging to command output, including trailing blank lines, are preserved. Only the protocol separator is removed.
-- An `exit` statement in the submitted command text is rewritten to `[System.Environment]::Exit(0)`. It cannot be caught by user code and terminates the process only if that branch executes; Java then returns an incomplete response with `UNKNOWN` and invalidates the session. The original exit expression and process code are not preserved. Defining a function containing `exit`, or placing it in a branch that does not execute, is allowed. `break` and `continue` keep their normal SDK behavior inside loops.
-- Indirect `exit` calls created at runtime with `[scriptblock]::Create`, `Invoke-Expression`, or inside an external `.ps1` file are not rewritten. They follow the SDK runspace semantics and might not terminate the host. Avoid `exit` in scripts; use `return` for normal completion or `throw` for failure.
+- The `exit` keyword is not rewritten. It follows the dedicated runspace SDK semantics: a direct command can complete with `SUCCESS` and leave the session reusable, while an external `.ps1` can produce `FAILURE` according to `HadErrors`. Exit codes are not exposed uniformly by the SDK; use `throw` when a command must report failure.
+- Indirect `exit` calls created at runtime with `[scriptblock]::Create` or `Invoke-Expression` follow the same SDK semantics. No exit statement is rewritten and no exit code is changed by the library.
+- `break` and `continue` keep their normal SDK behavior inside loops.
 - Actual process termination, such as `[System.Environment]::Exit(7)` or a crash, produces an incomplete response with `UNKNOWN` and invalidates the session.
+
+### Interactive console input
+
+Standard input is reserved for the protocol between Java and the driver. Interactive console input (`[Console]::In.ReadLine()`, `Read-Host`, `ReadKey`, and similar commands) is **not supported**. It can block waiting for input or consume protocol data, ending in `timeout=true`, `error=true` and `UNKNOWN`, and invalidating the session. Pass input through command parameters, script arguments, files or environment variables instead.
 
 On Windows, forced cleanup attempts `taskkill.exe /T /F` for the PowerShell process tree, even if the `cmd.exe` wrapper has exited, and then terminates the wrapper. This is best effort: if the PID is unavailable, `taskkill` fails or cleanup is interrupted again, child processes can survive. Java 8 has no portable process-tree API on Unix; only the direct process is guaranteed to be terminated there, so detached child processes can survive.
 
