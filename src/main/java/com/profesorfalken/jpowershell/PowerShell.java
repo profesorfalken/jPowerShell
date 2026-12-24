@@ -15,38 +15,44 @@
  */
 package com.profesorfalken.jpowershell;
 
-import java.io.*;
+import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * This API allows to open a session into PowerShell console and launch different commands.<br>
- * This class cannot be instantiated directly. Please use instead the method
- * PowerShell.openSession() and call the commands using the returned instance.
- * <p>
- * Once the session is finished it should be closed in order to free resources.
- * For doing that, you can either call manually close() or implement a try with resources as
- * it implements {@link AutoCloseable}.
+ * A reusable PowerShell session created with {@link #openSession()}.
+ * Commands are serialized because the session owns one input/output stream pair.
+ * Always close the session, preferably with try-with-resources, to release the process,
+ * threads and temporary files.
  *
  * @author Javier Garcia Alonso
  */
 public class PowerShell implements AutoCloseable {
 
-    //Declare logger
     private static final Logger logger = Logger.getLogger(PowerShell.class.getName());
 
-    // Process to store PowerShell session
-    private Process p;
+    private Process process;
     private File driverFile;
-    //PID of the process
-    private long pid = -1;
+    private long processId = -1;
     // Writer and reader shared by all commands in this session
     private BufferedWriter commandWriter;
     private BufferedReader commandReader;
@@ -57,7 +63,7 @@ public class PowerShell implements AutoCloseable {
     // next command
     private volatile boolean broken = false;
     private final AtomicBoolean terminationStarted = new AtomicBoolean();
-    private ExecutorService threadpool;
+    private ExecutorService executor;
 
     //Default PowerShell executable path
     private static final String DEFAULT_WIN_EXECUTABLE = "powershell.exe";
@@ -192,24 +198,24 @@ public class PowerShell implements AutoCloseable {
                         "-File", driverFile.getAbsolutePath());
             }
             pb.redirectErrorStream(true);
-            this.p = pb.start();
+            this.process = pb.start();
 
-            if (p.waitFor(500, TimeUnit.MILLISECONDS)) {
+            if (process.waitFor(500, TimeUnit.MILLISECONDS)) {
                 throw new PowerShellNotAvailableException(
-                        "Cannot execute PowerShell. Process exited with code " + p.exitValue());
+                        "Cannot execute PowerShell. Process exited with code " + process.exitValue());
             }
 
             Charset charset = Charset.defaultCharset();
             this.commandWriter = new BufferedWriter(new OutputStreamWriter(
-                    new BufferedOutputStream(p.getOutputStream()), charset));
-            this.commandReader = new BufferedReader(new InputStreamReader(p.getInputStream(), charset));
-            this.threadpool = Executors.newFixedThreadPool(2);
+                    new BufferedOutputStream(process.getOutputStream()), charset));
+            this.commandReader = new BufferedReader(new InputStreamReader(process.getInputStream(), charset));
+            this.executor = Executors.newFixedThreadPool(2);
 
-            this.pid = getPID();
-            if (OSDetector.isWindows() && this.pid <= 0) {
+            this.processId = readProcessId();
+            if (OSDetector.isWindows() && this.processId <= 0) {
                 throw new PowerShellNotAvailableException("Cannot determine the PowerShell process ID");
             }
-            checkState();
+            checkSessionState();
             initialized = true;
             return this;
         } catch (IOException ex) {
@@ -265,7 +271,7 @@ public class PowerShell implements AutoCloseable {
      * @return PowerShellResponse the information returned by powerShell
      */
     public synchronized PowerShellResponse executeCommand(String command) {
-        checkState();
+        checkSessionState();
         if (command == null) {
             throw new IllegalArgumentException("Command cannot be null");
         }
@@ -277,20 +283,20 @@ public class PowerShell implements AutoCloseable {
         String id = UUID.randomUUID().toString().replace("-", "");
         String marker = "JPWS-" + id;
         PowerShellCommandProcessor commandProcessor = new PowerShellCommandProcessor(
-                commandReader, p, currentSettings.waitPause, marker);
-        Future<PowerShellResponse> result = threadpool.submit(commandProcessor);
+                commandReader, process, currentSettings.waitPause, marker);
+        Future<PowerShellResponse> result = executor.submit(commandProcessor);
 
         // Writing in another thread keeps the timeout effective even when a large
         // command blocks because the operating system pipe is full.
         String commandToWrite = PowerShellDriver.request(id, command);
-        Future<?> writerResult = threadpool.submit(() -> {
+        Future<?> writerResult = executor.submit(() -> {
             try {
                 commandWriter.write(commandToWrite);
                 commandWriter.newLine();
                 commandWriter.flush();
             } catch (IOException ex) {
                 logger.log(Level.SEVERE, "Cannot write command to PowerShell", ex);
-                markBroken();
+                invalidateSession();
                 throw new UncheckedIOException(ex);
             }
         });
@@ -324,7 +330,7 @@ public class PowerShell implements AutoCloseable {
         }
 
         if (response.isError()) {
-            markBroken();
+            invalidateSession();
         }
         this.lastCommandStatus = response.getCommandStatus();
         return response;
@@ -521,10 +527,10 @@ public class PowerShell implements AutoCloseable {
         this.closed = true;
 
         try {
-            if (p != null && p.isAlive() && !this.broken && commandWriter != null) {
-                // Closing stdin ends the driver loop without another command round trip.
+            if (process != null && process.isAlive() && !this.broken && commandWriter != null) {
+                // Closing stdin ends the driver loop without another command round triprocess.
                 commandWriter.close();
-                if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                if (!process.waitFor(2, TimeUnit.SECONDS)) {
                     terminateProcess();
                 }
             } else {
@@ -551,11 +557,11 @@ public class PowerShell implements AutoCloseable {
                     logger.log(Level.FINE, "Cannot close PowerShell output", ex);
                 }
             }
-            if (this.threadpool != null) {
-                this.threadpool.shutdownNow();
+            if (this.executor != null) {
+                this.executor.shutdownNow();
                 if (!Thread.currentThread().isInterrupted()) {
                     try {
-                        this.threadpool.awaitTermination(5, TimeUnit.SECONDS);
+                        this.executor.awaitTermination(5, TimeUnit.SECONDS);
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
                         logger.log(Level.FINE, "Interrupted while shutting down thread pool", ex);
@@ -566,32 +572,32 @@ public class PowerShell implements AutoCloseable {
         }
     }
 
-    private void markBroken() {
+    private void invalidateSession() {
         if (!this.broken) {
             logger.log(Level.WARNING, "The PowerShell session is no longer usable and has been invalidated."
                     + " Close it and open a new session to keep working.");
         }
         this.broken = true;
         terminateProcess();
-        if (this.threadpool != null) {
-            this.threadpool.shutdownNow();
+        if (this.executor != null) {
+            this.executor.shutdownNow();
         }
     }
 
     private void terminateProcess() {
-        if (p == null || !p.isAlive() || !terminationStarted.compareAndSet(false, true)) {
+        if (process == null || !process.isAlive() || !terminationStarted.compareAndSet(false, true)) {
             return;
         }
 
-        logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.pid);
-        if (OSDetector.isWindows() && this.pid > 0) {
+        logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.processId);
+        if (OSDetector.isWindows() && this.processId > 0) {
             killWindowsProcessTree();
         }
-        if (p.isAlive()) {
-            p.destroyForcibly();
+        if (process.isAlive()) {
+            process.destroyForcibly();
         }
         try {
-            if (p.isAlive() && !p.waitFor(500, TimeUnit.MILLISECONDS)) {
+            if (process.isAlive() && !process.waitFor(500, TimeUnit.MILLISECONDS)) {
                 logger.log(Level.FINE, "PowerShell process did not exit after destroyForcibly()");
             }
         } catch (InterruptedException ex) {
@@ -602,18 +608,18 @@ public class PowerShell implements AutoCloseable {
     private void killWindowsProcessTree() {
         Process killer = null;
         try {
-            killer = new ProcessBuilder("taskkill.exe", "/PID", Long.toString(this.pid), "/T", "/F")
+            killer = new ProcessBuilder("taskkill.exe", "/PID", Long.toString(this.processId), "/T", "/F")
                     .redirectErrorStream(true)
                     .start();
             if (!killer.waitFor(2, TimeUnit.SECONDS)) {
                 killer.destroyForcibly();
-                logger.log(Level.WARNING, "taskkill timed out for PowerShell PID " + this.pid);
+                logger.log(Level.WARNING, "taskkill timed out for PowerShell PID " + this.processId);
             } else if (killer.exitValue() != 0) {
-                logger.log(Level.WARNING, "taskkill failed for PowerShell PID " + this.pid
+                logger.log(Level.WARNING, "taskkill failed for PowerShell PID " + this.processId
                         + " with code " + killer.exitValue());
             }
         } catch (IOException ex) {
-            logger.log(Level.WARNING, "Cannot kill the PowerShell process tree for PID " + this.pid, ex);
+            logger.log(Level.WARNING, "Cannot kill the PowerShell process tree for PID " + this.processId, ex);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         } finally {
@@ -630,12 +636,12 @@ public class PowerShell implements AutoCloseable {
         }
     }
 
-    private void checkState() {
+    private void checkSessionState() {
         if (this.closed) {
             throw new IllegalStateException("PowerShell is already closed. Please open a new session.");
         }
-        if (!this.broken && (p == null || !p.isAlive())) {
-            markBroken();
+        if (!this.broken && (process == null || !process.isAlive())) {
+            invalidateSession();
         }
         if (this.broken) {
             throw new IllegalStateException("The PowerShell session is no longer usable."
@@ -645,7 +651,7 @@ public class PowerShell implements AutoCloseable {
 
     // Use PowerShell's $PID to recover the process identifier without mixing it
     // with digits that may appear in warnings or error messages.
-    private long getPID() {
+    private long readProcessId() {
         PowerShellResponse response = executeCommand("$PID");
         String commandOutput = response.getCommandOutput().trim();
         if (!response.isError() && commandOutput.matches("[0-9]+")) {
