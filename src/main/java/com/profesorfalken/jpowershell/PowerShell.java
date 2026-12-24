@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -55,6 +56,7 @@ public class PowerShell implements AutoCloseable {
     // A session that timed out cannot be trusted: the pending output would be read by the
     // next command
     private volatile boolean broken = false;
+    private final AtomicBoolean terminationStarted = new AtomicBoolean();
     private ExecutorService threadpool;
 
     //Default PowerShell executable path
@@ -204,6 +206,9 @@ public class PowerShell implements AutoCloseable {
             this.threadpool = Executors.newFixedThreadPool(2);
 
             this.pid = getPID();
+            if (OSDetector.isWindows() && this.pid <= 0) {
+                throw new PowerShellNotAvailableException("Cannot determine the PowerShell process ID");
+            }
             checkState();
             initialized = true;
             return this;
@@ -213,9 +218,14 @@ public class PowerShell implements AutoCloseable {
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new PowerShellNotAvailableException("Interrupted while starting PowerShell", ex);
+        } catch (PowerShellNotAvailableException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            throw new PowerShellNotAvailableException("Cannot initialize PowerShell console", ex);
         } finally {
             if (!initialized) {
-                deleteDriverFile();
+                this.broken = true;
+                close();
             }
         }
     }
@@ -500,7 +510,8 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Closes all the resources used to maintain the PowerShell context
+     * Closes all the resources used to maintain the PowerShell context.
+     * This method is idempotent and also works after a timeout or a partial initialization.
      */
     @Override
     public synchronized void close() {
@@ -514,20 +525,17 @@ public class PowerShell implements AutoCloseable {
                 // Closing stdin ends the driver loop without another command round trip.
                 commandWriter.close();
                 if (!p.waitFor(2, TimeUnit.SECONDS)) {
-                    logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.pid);
-                    p.destroyForcibly();
+                    terminateProcess();
                 }
+            } else {
+                terminateProcess();
             }
         } catch (IOException ex) {
-            logger.log(Level.SEVERE, "Unexpected error when closing PowerShell", ex);
-            if (p != null) {
-                p.destroyForcibly();
-            }
+            logger.log(Level.WARNING, "Unexpected error when closing PowerShell", ex);
+            terminateProcess();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            if (p != null) {
-                p.destroyForcibly();
-            }
+            terminateProcess();
         } finally {
             if (commandWriter != null) {
                 try {
@@ -540,50 +548,95 @@ public class PowerShell implements AutoCloseable {
                 try {
                     commandReader.close();
                 } catch (IOException ex) {
-                    logger.log(Level.SEVERE, "Unexpected error when closing streams", ex);
+                    logger.log(Level.FINE, "Cannot close PowerShell output", ex);
                 }
             }
             if (this.threadpool != null) {
                 this.threadpool.shutdownNow();
-                try {
-                    this.threadpool.awaitTermination(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    logger.log(Level.SEVERE, "Unexpected error when shutting down thread pool", ex);
+                if (!Thread.currentThread().isInterrupted()) {
+                    try {
+                        this.threadpool.awaitTermination(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        logger.log(Level.FINE, "Interrupted while shutting down thread pool", ex);
+                    }
                 }
             }
             deleteDriverFile();
         }
     }
 
-    // Marks the session as unusable and kills the process behind it
     private void markBroken() {
-        this.broken = true;
-        logger.log(Level.WARNING, "The PowerShell session is no longer usable and has been invalidated."
-                + " Close it and open a new session to keep working.");
-        if (p != null && p.isAlive()) {
-            p.destroyForcibly();
+        if (!this.broken) {
+            logger.log(Level.WARNING, "The PowerShell session is no longer usable and has been invalidated."
+                    + " Close it and open a new session to keep working.");
         }
-        // The two threads of the pool are not daemons: without this an abandoned session
-        // keeps the JVM alive even though the process is gone
+        this.broken = true;
+        terminateProcess();
         if (this.threadpool != null) {
             this.threadpool.shutdownNow();
         }
     }
 
-    //Checks if PowerShell have been already closed
+    private void terminateProcess() {
+        if (p == null || !p.isAlive() || !terminationStarted.compareAndSet(false, true)) {
+            return;
+        }
+
+        logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.pid);
+        if (OSDetector.isWindows() && this.pid > 0) {
+            killWindowsProcessTree();
+        }
+        if (p.isAlive()) {
+            p.destroyForcibly();
+        }
+        try {
+            if (p.isAlive() && !p.waitFor(500, TimeUnit.MILLISECONDS)) {
+                logger.log(Level.FINE, "PowerShell process did not exit after destroyForcibly()");
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void killWindowsProcessTree() {
+        Process killer = null;
+        try {
+            killer = new ProcessBuilder("taskkill.exe", "/PID", Long.toString(this.pid), "/T", "/F")
+                    .redirectErrorStream(true)
+                    .start();
+            if (!killer.waitFor(2, TimeUnit.SECONDS)) {
+                killer.destroyForcibly();
+                logger.log(Level.WARNING, "taskkill timed out for PowerShell PID " + this.pid);
+            } else if (killer.exitValue() != 0) {
+                logger.log(Level.WARNING, "taskkill failed for PowerShell PID " + this.pid
+                        + " with code " + killer.exitValue());
+            }
+        } catch (IOException ex) {
+            logger.log(Level.WARNING, "Cannot kill the PowerShell process tree for PID " + this.pid, ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (killer != null) {
+                if (killer.isAlive()) {
+                    killer.destroyForcibly();
+                }
+                try {
+                    killer.getInputStream().close();
+                } catch (IOException ex) {
+                    logger.log(Level.FINE, "Cannot close taskkill output", ex);
+                }
+            }
+        }
+    }
+
     private void checkState() {
         if (this.closed) {
             throw new IllegalStateException("PowerShell is already closed. Please open a new session.");
         }
-
-        // The process can be gone because a script called exit or because it crashed: from
-        // here on every command would return an empty response as if it had run
         if (!this.broken && (p == null || !p.isAlive())) {
-            this.broken = true;
-            logger.log(Level.WARNING, "The PowerShell process is no longer running. Open a new session.");
+            markBroken();
         }
-
         if (this.broken) {
             throw new IllegalStateException("The PowerShell session is no longer usable."
                     + " Please open a new session.");
