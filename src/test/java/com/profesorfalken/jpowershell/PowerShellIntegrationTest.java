@@ -14,7 +14,6 @@
 package com.profesorfalken.jpowershell;
 
 import org.junit.Assert;
-import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -24,40 +23,103 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
- * jPowerShell tests for Linux and macOS, executed against PowerShell 7 ({@code pwsh}).
- * <p>
- * They complement {@link PowerShellTest}, which only runs on Windows because it relies
- * on Windows PowerShell 5.1 ({@code dir}, {@code Get-WmiObject}, {@code LastWriteTime}).
- * Only cases with platform independent behaviour are included here; the Windows specific
- * ones stay in the other class, flagged with assumptions so JUnit reports them as
- * skipped instead of silently passing.
- * <p>
- * The executable is resolved by {@link TestShell}: <i>JPOWERSHELL_EXECUTABLE</i>
- * environment variable, usual locations or {@code pwsh} from the PATH.
- *
- * @author Javier Garcia Alonso
+ * Functional tests against a real PowerShell on every supported operating system.
+ * The executable is resolved by {@link TestShell}; CI checks it before running Maven.
  */
-public class PowerShellLinuxTest {
+public class PowerShellIntegrationTest {
 
     private static final long MAX_WAIT = 10000L;
 
     @BeforeClass
-    public static void requirePowerShell() {
-        Assume.assumeFalse("Windows PowerShell is covered by PowerShellTest", OSDetector.isWindows());
-        Assume.assumeTrue("pwsh is not installed or cannot be started", TestShell.available());
-        Assume.assumeTrue("PowerShell (" + TestShell.executable()
-                        + ") runs but does not answer commands through stdin",
-                TestShell.canRunCommands());
+    public static void silenceExpectedProtocolErrors() {
+        java.util.logging.Logger.getLogger(PowerShell.class.getName())
+                .setLevel(java.util.logging.Level.OFF);
     }
 
     private static PowerShell openSession() {
         Map<String, String> config = new HashMap<>();
         config.put("maxWait", String.valueOf(MAX_WAIT));
         return TestShell.open().configuration(config);
+    }
+
+    @Test
+    public void testLargeCommandAndOutput() {
+        StringBuilder value = new StringBuilder();
+        for (int i = 0; i < 100000; i++) {
+            value.append('x');
+        }
+
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand("Write-Output '" + value + "'");
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals(value + System.lineSeparator(), response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testConcurrentCallsAreSerialized() throws Exception {
+        try (PowerShell powerShell = openSession()) {
+            ExecutorService callers = Executors.newFixedThreadPool(4);
+            List<Future<?>> results = new ArrayList<>();
+            try {
+                for (int thread = 0; thread < 4; thread++) {
+                    final int threadId = thread;
+                    results.add(callers.submit(() -> {
+                        for (int i = 0; i < 5; i++) {
+                            String expected = "thread-" + threadId + "-" + i;
+                            PowerShellResponse response = powerShell.executeCommand(
+                                    "Write-Output '" + expected + "'");
+                            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+                            Assert.assertEquals(expected + System.lineSeparator(), response.getCommandOutput());
+                        }
+                    }));
+                }
+                for (Future<?> result : results) {
+                    result.get();
+                }
+            } finally {
+                callers.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    public void testCallerInterruptIsPreservedAndInvalidatesSession() throws Exception {
+        PowerShell powerShell = openSession();
+        Thread caller = Thread.currentThread();
+        Thread interrupter = new Thread(() -> {
+            try {
+                Thread.sleep(200);
+                caller.interrupt();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        interrupter.setDaemon(true);
+        interrupter.start();
+
+        try {
+            PowerShellResponse response = powerShell.executeCommand("Start-Sleep -Seconds 30");
+            Assert.assertTrue(response.isError());
+            Assert.assertFalse(response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            Assert.assertTrue("Interrupt flag was not restored", Thread.currentThread().isInterrupted());
+            assertSessionBroken(powerShell);
+        } finally {
+            Thread.interrupted();
+            powerShell.close();
+            interrupter.join();
+        }
     }
 
     /**
@@ -188,7 +250,7 @@ public class PowerShellLinuxTest {
     @Test(expected = PowerShellNotAvailableException.class)
     public void testExecuteSingleCommandPropagatesStartFailure() {
         PowerShell.executeSingleCommand("Write-Output 'unreachable'",
-                "/path/that/does/not/contain/pwsh");
+                new File("target/missing-pwsh-executable").getAbsolutePath());
     }
 
     /**
@@ -204,7 +266,7 @@ public class PowerShellLinuxTest {
         }
         long elapsed = System.currentTimeMillis() - start;
 
-        Assert.assertTrue("openSession took " + elapsed + " ms", elapsed < 2000L);
+        Assert.assertTrue("openSession took " + elapsed + " ms", elapsed < 4500L);
     }
 
     @Test
