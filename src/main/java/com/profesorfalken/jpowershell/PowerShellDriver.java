@@ -13,53 +13,42 @@
  */
 package com.profesorfalken.jpowershell;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.Reader;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Base64;
 
-/** Encodes the PowerShell loop and the requests sent to it. */
+/** Extracts the PowerShell driver and encodes requests sent to it. */
 final class PowerShellDriver {
 
     private static final String RESOURCE = "jpowershell-driver.ps1";
-    private static final String ENCODED_LOOP = encodeLoop(readLoop());
 
     private PowerShellDriver() {
     }
 
-    static String encodedLoop() {
-        return ENCODED_LOOP;
+    static File createTempFile() throws IOException {
+        File driverFile = File.createTempFile("jpowershell-driver-", ".ps1");
+        try (InputStream input = PowerShellDriver.class.getClassLoader().getResourceAsStream(RESOURCE)) {
+            if (input == null) {
+                throw new IOException("Missing PowerShell driver resource: " + RESOURCE);
+            }
+            Files.copy(input, driverFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            return driverFile;
+        } catch (IOException | RuntimeException ex) {
+            try {
+                Files.deleteIfExists(driverFile.toPath());
+            } catch (IOException cleanupError) {
+                ex.addSuppressed(cleanupError);
+            }
+            throw ex;
+        }
     }
 
     static String request(String id, String command) {
         String encoded = Base64.getEncoder().encodeToString(command.getBytes(StandardCharsets.UTF_8));
         return id + " " + encoded;
-    }
-
-    private static String encodeLoop(String loop) {
-        return Base64.getEncoder().encodeToString(loop.getBytes(StandardCharsets.UTF_16LE));
-    }
-
-    private static String readLoop() {
-        InputStream resource = PowerShellDriver.class.getClassLoader().getResourceAsStream(RESOURCE);
-        if (resource == null) {
-            throw new IllegalStateException("Missing PowerShell driver resource: " + RESOURCE);
-        }
-
-        try (InputStream input = resource;
-             Reader reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
-            StringBuilder loop = new StringBuilder();
-            char[] buffer = new char[4096];
-            int read;
-            while ((read = reader.read(buffer, 0, buffer.length)) >= 0) {
-                loop.append(buffer, 0, read);
-            }
-            return loop.toString();
-        } catch (IOException ex) {
-            throw new UncheckedIOException("Cannot read PowerShell driver resource", ex);
-        }
     }
 }

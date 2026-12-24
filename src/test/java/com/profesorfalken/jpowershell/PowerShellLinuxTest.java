@@ -216,6 +216,54 @@ public class PowerShellLinuxTest {
     }
 
     @Test
+    public void testNonTerminatingAndNativeErrorsAreFailures() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand("Write-Error 'bad'");
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+            Assert.assertTrue(response.getCommandOutput().contains("bad"));
+            Assert.assertFalse(response.getCommandOutput().contains("CLIXML"));
+
+            response = powerShell.executeCommand(nativeExitCommand(7));
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'alive'").getCommandStatus());
+        }
+    }
+
+    @Test
+    public void testStreamsAreCapturedInsideResponse() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "Write-Host 'host'; Write-Warning 'warn'; "
+                            + "Write-Verbose 'verbose' -Verbose; Write-Debug 'debug' -Debug");
+
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertTrue(response.getCommandOutput().contains("host"));
+            Assert.assertTrue(response.getCommandOutput().contains("warn"));
+            Assert.assertTrue(response.getCommandOutput().contains("verbose"));
+            Assert.assertTrue(response.getCommandOutput().contains("debug"));
+            Assert.assertFalse(response.getCommandOutput().contains("CLIXML"));
+
+            response = powerShell.executeCommand("Write-Output 'next'");
+            Assert.assertEquals("next" + System.lineSeparator(), response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testUserVariablesCannotCollideWithDriver() {
+        try (PowerShell powerShell = openSession()) {
+            powerShell.executeCommand("$__jpwsId = 'collided'; $__jpwsStatus = $true");
+            PowerShellResponse response = powerShell.executeCommand("Write-Output 'after-collision'");
+
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("after-collision" + System.lineSeparator(), response.getCommandOutput());
+        }
+    }
+
+    @Test
     public void testParseErrorIsReportedAndSessionRecovers() {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand("Write-Output )");
@@ -233,12 +281,13 @@ public class PowerShellLinuxTest {
     @Test
     public void testProcessExitIsAnIncompleteResponse() {
         try (PowerShell powerShell = openSession()) {
-            PowerShellResponse response = powerShell.executeCommand("Write-Output 'before'; exit 7");
+            PowerShellResponse response = powerShell.executeCommand(
+                    "Write-Output 'before'; $__jpwsStatus = $true; exit 7");
 
             Assert.assertTrue(response.isError());
             Assert.assertFalse(response.isTimeout());
             Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
-            Assert.assertEquals("before" + System.lineSeparator(), response.getCommandOutput());
+            Assert.assertEquals("", response.getCommandOutput());
 
             try {
                 powerShell.executeCommand("Write-Output 'after'");
@@ -246,6 +295,18 @@ public class PowerShellLinuxTest {
             } catch (IllegalStateException expected) {
                 Assert.assertTrue(expected.getMessage().contains("no longer usable"));
             }
+        }
+    }
+
+    @Test
+    public void testProcessTerminationIsAnIncompleteResponse() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand("[System.Environment]::Exit(7)");
+
+            Assert.assertTrue(response.isError());
+            Assert.assertFalse(response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
         }
     }
 
@@ -318,7 +379,7 @@ public class PowerShellLinuxTest {
     @Test
     public void testBreakFailsClosedAndInvalidatesSession() {
         try (PowerShell powerShell = openSession()) {
-            PowerShellResponse response = powerShell.executeCommand("break");
+            PowerShellResponse response = powerShell.executeCommand("$__jpwsStatus = $true; break");
 
             Assert.assertTrue(response.isError());
             Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
@@ -340,14 +401,15 @@ public class PowerShellLinuxTest {
     }
 
     @Test
-    public void testDriverVariablesDoNotAccumulate() {
+    public void testDriverVariablesAreIsolatedFromUser() {
         try (PowerShell powerShell = openSession()) {
             for (int i = 0; i < 5; i++) {
                 PowerShellResponse response = powerShell.executeCommand(
-                        "(Get-Variable -Name '__jpwsRequest','__jpwsSeparator','__jpwsId','__jpwsText','__jpwsStatus','__jpwsCommand' | Measure-Object).Count");
+                        "@('__jpwsRequest','__jpwsSeparator','__jpwsId','__jpwsText','__jpwsStatus','__jpwsCommand').Where({ $null -ne $ExecutionContext.SessionState.PSVariable.GetValue($_) }).Count");
 
-                Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
-                Assert.assertEquals("6" + System.lineSeparator(), response.getCommandOutput());
+                Assert.assertEquals("Iteration " + i + ", output: " + response.getCommandOutput(),
+                        PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+                Assert.assertEquals("0" + System.lineSeparator(), response.getCommandOutput());
             }
         }
     }
@@ -466,6 +528,11 @@ public class PowerShellLinuxTest {
         } finally {
             field.set(powerShell, original);
         }
+    }
+
+    private static String nativeExitCommand(int exitCode) {
+        return OSDetector.isWindows() ? "cmd.exe /c exit " + exitCode
+                : "/bin/sh -c 'exit " + exitCode + "'";
     }
 
     private static void assertSessionBroken(PowerShell powerShell) {

@@ -17,6 +17,7 @@ package com.profesorfalken.jpowershell;
 
 import java.io.*;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.util.Date;
 import java.util.Map;
 import java.util.UUID;
@@ -42,6 +43,7 @@ public class PowerShell implements AutoCloseable {
 
     // Process to store PowerShell session
     private Process p;
+    private File driverFile;
     //PID of the process
     private long pid = -1;
     // Writer and reader shared by all commands in this session
@@ -147,56 +149,59 @@ public class PowerShell implements AutoCloseable {
 
     // Initializes PowerShell console in which we will enter the commands
     private PowerShell initialize(String powerShellExecutablePath) throws PowerShellNotAvailableException {
-        String codePage = PowerShellCodepage.getIdentifierByCodePageName(Charset.defaultCharset().name());
-        String encodedLoop = PowerShellDriver.encodedLoop();
-        ProcessBuilder pb;
-
-        // The encoded loop owns command formatting and reads requests until stdin closes.
-        if (OSDetector.isWindows()) {
-            pb = new ProcessBuilder("cmd.exe", "/c", "chcp", codePage, ">", "NUL", "&", powerShellExecutablePath,
-                    "-ExecutionPolicy", "Bypass", "-NoLogo", "-NonInteractive", "-NoProfile",
-                    "-EncodedCommand", encodedLoop);
-        } else {
-            pb = new ProcessBuilder(powerShellExecutablePath, "-NoLogo", "-NonInteractive", "-NoProfile",
-                    "-EncodedCommand", encodedLoop);
-        }
-
-        //Merge standard and error streams
-        pb.redirectErrorStream(true);
-
+        boolean initialized = false;
         try {
-            //Launch process
-            p = pb.start();
+            this.driverFile = PowerShellDriver.createTempFile();
+            String codePage = PowerShellCodepage.getIdentifierByCodePageName(Charset.defaultCharset().name());
+            ProcessBuilder pb;
+            if (OSDetector.isWindows()) {
+                pb = new ProcessBuilder("cmd.exe", "/c", "chcp", codePage, ">", "NUL", "&",
+                        powerShellExecutablePath, "-ExecutionPolicy", "Bypass", "-NoLogo", "-NonInteractive",
+                        "-NoProfile", "-File", driverFile.getAbsolutePath());
+            } else {
+                pb = new ProcessBuilder(powerShellExecutablePath, "-NoLogo", "-NonInteractive", "-NoProfile",
+                        "-File", driverFile.getAbsolutePath());
+            }
+            pb.redirectErrorStream(true);
+            this.p = pb.start();
 
-            // A short wait detects an executable that exits immediately (wrong path, missing
-            // runtime). Waiting longer is pointless: a healthy PowerShell never exits, so the
-            // old 5 second wait was paid in full on every single session.
             if (p.waitFor(500, TimeUnit.MILLISECONDS)) {
                 throw new PowerShellNotAvailableException(
                         "Cannot execute PowerShell. Process exited with code " + p.exitValue());
             }
+
+            Charset charset = Charset.defaultCharset();
+            this.commandWriter = new BufferedWriter(new OutputStreamWriter(
+                    new BufferedOutputStream(p.getOutputStream()), charset));
+            this.commandReader = new BufferedReader(new InputStreamReader(p.getInputStream(), charset));
+            this.threadpool = Executors.newFixedThreadPool(2);
+
+            this.pid = getPID();
+            checkState();
+            initialized = true;
+            return this;
         } catch (IOException ex) {
             throw new PowerShellNotAvailableException(
                     "Cannot execute PowerShell. Please make sure that it is installed in your system", ex);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new PowerShellNotAvailableException(
-                    "Interrupted while starting PowerShell", ex);
+            throw new PowerShellNotAvailableException("Interrupted while starting PowerShell", ex);
+        } finally {
+            if (!initialized) {
+                deleteDriverFile();
+            }
         }
+    }
 
-        Charset charset = Charset.defaultCharset();
-        this.commandWriter = new BufferedWriter(new OutputStreamWriter(
-                new BufferedOutputStream(p.getOutputStream()), charset));
-        this.commandReader = new BufferedReader(new InputStreamReader(p.getInputStream(), charset));
-
-        // Init thread pool. 2 threads are needed: one to write and read console and the other to close it
-        this.threadpool = Executors.newFixedThreadPool(2);
-
-        // Get and store the PID of the process and verify that the console answered.
-        this.pid = getPID();
-        checkState();
-
-        return this;
+    private void deleteDriverFile() {
+        if (driverFile != null) {
+            try {
+                Files.deleteIfExists(driverFile.toPath());
+                driverFile = null;
+            } catch (IOException ex) {
+                logger.log(Level.WARNING, "Cannot delete PowerShell driver " + driverFile, ex);
+            }
+        }
     }
 
 
@@ -523,6 +528,7 @@ public class PowerShell implements AutoCloseable {
                     logger.log(Level.SEVERE, "Unexpected error when shutting down thread pool", ex);
                 }
             }
+            deleteDriverFile();
         }
     }
 
