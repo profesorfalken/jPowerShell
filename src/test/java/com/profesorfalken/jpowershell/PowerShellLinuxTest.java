@@ -18,8 +18,10 @@ import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
@@ -509,6 +511,117 @@ public class PowerShellLinuxTest {
             Assert.assertEquals(PowerShellCommandStatus.SUCCESS, next.getCommandStatus());
             Assert.assertEquals("after-format" + System.lineSeparator(), next.getCommandOutput());
         }
+    }
+
+    @Test
+    public void testScriptKeepsItsLocationAndSupportsQuotedPathsAndParams() throws Exception {
+        File directory = Files.createTempDirectory("jpws script ' ").toFile();
+        File otherTemp = Files.createTempDirectory("jpws-unused-temp").toFile();
+        File script = new File(directory, "script ' quoted.ps1");
+        File data = new File(directory, "data.txt");
+        try {
+            Files.write(data.toPath(), "relative-data".getBytes(StandardCharsets.UTF_8));
+            String content = "param([string]$Name)\n"
+                    + "Write-Output (Get-Content -Raw (Join-Path $PSScriptRoot 'data.txt'))\n"
+                    + "Write-Output $Name\n";
+            Files.write(script.toPath(), content.getBytes(StandardCharsets.UTF_8));
+
+            Map<String, String> config = new HashMap<>();
+            config.put("maxWait", "10000");
+            config.put("tempFolder", otherTemp.getAbsolutePath());
+            try (PowerShell powerShell = TestShell.open().configuration(config)) {
+                PowerShellResponse location = powerShell.executeCommand("Set-Location '"
+                        + directory.getAbsolutePath().replace("'", "''") + "'");
+                Assert.assertEquals(location.getCommandOutput(),
+                        PowerShellCommandStatus.SUCCESS, location.getCommandStatus());
+                PowerShellResponse response = powerShell.executeScript(
+                        script.getName(), "-Name 'value with spaces'");
+
+                String newLine = System.lineSeparator();
+                Assert.assertEquals(response.getCommandOutput(),
+                        PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+                Assert.assertEquals("relative-data" + newLine + "value with spaces" + newLine,
+                        response.getCommandOutput());
+            }
+            assertDirectoryEmpty(otherTemp);
+        } finally {
+            Files.deleteIfExists(script.toPath());
+            Files.deleteIfExists(data.toPath());
+            Files.deleteIfExists(directory.toPath());
+            Files.deleteIfExists(otherTemp.toPath());
+        }
+    }
+
+    @Test
+    public void testBufferedReaderScriptUsesUtf8AndDeletesTempFile() throws Exception {
+        File tempFolder = Files.createTempDirectory("jpws-reader-temp").toFile();
+        try {
+            Map<String, String> config = new HashMap<>();
+            config.put("maxWait", "10000");
+            config.put("tempFolder", tempFolder.getAbsolutePath());
+            try (PowerShell powerShell = TestShell.open().configuration(config)) {
+                PowerShellResponse response = powerShell.executeScript(
+                        new BufferedReader(new StringReader("\uFEFFWrite-Output 'áéíóú ñ'")));
+
+                Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+                Assert.assertEquals("áéíóú ñ" + System.lineSeparator(), response.getCommandOutput());
+            }
+            assertDirectoryEmpty(tempFolder);
+        } finally {
+            Files.deleteIfExists(tempFolder.toPath());
+        }
+    }
+
+    @Test
+    public void testReaderFailureDeletesPartialScriptAndSessionSurvives() throws Exception {
+        File tempFolder = Files.createTempDirectory("jpws-failing-reader").toFile();
+        try {
+            Map<String, String> config = new HashMap<>();
+            config.put("maxWait", "10000");
+            config.put("tempFolder", tempFolder.getAbsolutePath());
+            try (PowerShell powerShell = TestShell.open().configuration(config)) {
+                BufferedReader failingReader = new BufferedReader(new java.io.Reader() {
+                    @Override
+                    public int read(char[] buffer, int offset, int length) throws IOException {
+                        throw new IOException("read failure");
+                    }
+
+                    @Override
+                    public void close() {
+                        // Nothing to close.
+                    }
+                });
+
+                PowerShellResponse response = powerShell.executeScript(failingReader);
+
+                Assert.assertTrue(response.isError());
+                Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+                assertDirectoryEmpty(tempFolder);
+                Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                        powerShell.executeCommand("Write-Output 'alive'").getCommandStatus());
+            }
+        } finally {
+            Files.deleteIfExists(tempFolder.toPath());
+        }
+    }
+
+    @Test
+    public void testMissingScriptFailsWithoutBreakingSession() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeScript(
+                    new File("target/definitely-missing-script.ps1").getAbsolutePath());
+
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'alive'").getCommandStatus());
+        }
+    }
+
+    private static void assertDirectoryEmpty(File directory) {
+        File[] files = directory.listFiles();
+        Assert.assertNotNull("Cannot list " + directory, files);
+        Assert.assertEquals("Temporary files were not deleted", 0, files.length);
     }
 
     private static PowerShellResponse executeWithWriter(PowerShell powerShell,

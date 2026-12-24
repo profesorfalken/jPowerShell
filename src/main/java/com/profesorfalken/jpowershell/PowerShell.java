@@ -17,8 +17,8 @@ package com.profesorfalken.jpowershell;
 
 import java.io.*;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.Date;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -358,121 +358,116 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Executed the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script directly from its original path, preserving {@code $PSScriptRoot}
+     * and relative references.
      *
-     * @param scriptPath the full path of the script
-     * @return response with the output of the command
+     * @param scriptPath absolute path or a path relative to the PowerShell current location
+     * @return response with the output and status of the script
      */
     public PowerShellResponse executeScript(String scriptPath) {
         return executeScript(scriptPath, "");
     }
 
     /**
-     * Executed the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script directly from its original path.
      *
-     * @param scriptPath the full path of the script
-     * @param params     the parameters of the script
-     * @return response with the output of the command
+     * @param scriptPath absolute path or a path relative to the PowerShell current location
+     * @param params raw PowerShell arguments appended to the invocation
+     * @return response with the output and status of the script
      */
-    @SuppressWarnings("WeakerAccess")
-    public PowerShellResponse executeScript(String scriptPath, String params) {
-        try (BufferedReader srcReader = new BufferedReader(new FileReader(new File(scriptPath)))) {
-            return executeScript(srcReader, params);
-        } catch (FileNotFoundException fnfex) {
-            logger.log(Level.SEVERE,
-                    "Unexpected error when processing PowerShell script: file not found", fnfex);
-            return PowerShellResponse.error("Wrong script path: " + scriptPath, false);
-        } catch (IOException ioe) {
-            logger.log(Level.SEVERE,
-                    "Unexpected error when processing PowerShell script", ioe);
-            return PowerShellResponse.error("IO error reading: " + scriptPath, false);
+    public synchronized PowerShellResponse executeScript(String scriptPath, String params) {
+        if (scriptPath == null || scriptPath.trim().isEmpty()) {
+            return localError("Script path cannot be blank");
         }
+
+        // Keep the original path so PowerShell resolves relative paths in its own
+        // current location. A bare script name needs an explicit current-directory prefix.
+        String commandPath = scriptPath;
+        if (!new File(scriptPath).isAbsolute() && !scriptPath.contains("/") && !scriptPath.contains("\\")) {
+            commandPath = "." + File.separator + scriptPath;
+        }
+
+        // Single quotes prevent expansion; embedded quotes are doubled.
+        // Params remain intentionally raw PowerShell.
+        StringBuilder command = new StringBuilder("& '")
+                .append(commandPath.replace("'", "''"))
+                .append("'");
+        if (params != null && !params.trim().isEmpty()) {
+            command.append(' ').append(params);
+        }
+        return executeCommand(command.toString());
     }
 
     /**
-     * Execute the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script read from a resource through a temporary UTF-8 file with BOM.
+     * The temporary file is deleted after execution; the caller retains ownership of the reader.
      *
-     * @param srcReader the script as BufferedReader (when loading File from jar)
-     * @return response with the output of the command
+     * @param srcReader source of the script, for example a resource packaged in a JAR
+     * @return response with the output and status of the script
      */
     public PowerShellResponse executeScript(BufferedReader srcReader) {
         return executeScript(srcReader, "");
     }
 
     /**
-     * Execute the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script read from a resource through a temporary UTF-8 file with BOM.
+     * The temporary file is deleted after execution; the caller retains ownership of the reader.
      *
-     * @param srcReader the script as BufferedReader (when loading File from jar)
-     * @param params    the parameters of the script
-     * @return response with the output of the command
+     * @param srcReader source of the script, for example a resource packaged in a JAR
+     * @param params raw PowerShell arguments appended to the invocation
+     * @return response with the output and status of the script
      */
-    public PowerShellResponse executeScript(BufferedReader srcReader, String params) {
-        PowerShellResponse response;
-        if (srcReader != null) {
-            File tmpFile = createWriteTempFile(srcReader);
+    public synchronized PowerShellResponse executeScript(BufferedReader srcReader, String params) {
+        if (srcReader == null) {
+            return localError("Script buffered reader cannot be null");
+        }
+
+        File tmpFile = null;
+        try {
+            tmpFile = writeTempScript(srcReader);
+            return executeScript(tmpFile.getAbsolutePath(), params);
+        } catch (IOException ex) {
+            logger.log(Level.SEVERE, "Unexpected error while writing temporary PowerShell script", ex);
+            return localError("IO error writing temporary script: " + ex.getMessage());
+        } finally {
             if (tmpFile != null) {
                 try {
-                    // The call operator is required: a quoted path at the beginning of a
-                    // line is an expression, not a command, and an unquoted one breaks as
-                    // soon as the path contains a space (#23, #58)
-                    response = executeCommand("& \"" + tmpFile.getAbsolutePath() + "\" " + params);
-                } finally {
-                    // The session may be broken after a timeout: the temporary script has
-                    // to be removed even then
-                    if (!tmpFile.delete()) {
-                        logger.log(Level.FINE, "Cannot delete temporary script " + tmpFile);
-                    }
+                    Files.deleteIfExists(tmpFile.toPath());
+                } catch (IOException ex) {
+                    logger.log(Level.WARNING, "Cannot delete temporary script " + tmpFile, ex);
                 }
-            } else {
-                response = PowerShellResponse.error("Cannot create temp script file!", false);
             }
-        } else {
-            logger.log(Level.SEVERE, "Script buffered reader is null!");
-            response = PowerShellResponse.error("Script buffered reader is null!", false);
         }
-
-        return response;
     }
 
-    // Writes a temp powershell script file based on the srcReader
-    private File createWriteTempFile(BufferedReader srcReader) {
-
-        BufferedWriter tmpWriter = null;
-        File tmpFile = null;
-
-        try {
-            tmpFile = File.createTempFile("psscript_" + new Date().getTime(), ".ps1", this.tempFolder);
-            if (!tmpFile.exists()) {
-                return null;
+    /** Writes a reader as UTF-8 with BOM so Windows PowerShell 5.1 also detects it. */
+    private File writeTempScript(BufferedReader srcReader) throws IOException {
+        File tmpFile = File.createTempFile("jpowershell_", ".ps1", this.tempFolder);
+        try (BufferedWriter writer = Files.newBufferedWriter(tmpFile.toPath(), StandardCharsets.UTF_8)) {
+            writer.write('\uFEFF');
+            int first = srcReader.read();
+            if (first >= 0 && first != '\uFEFF') {
+                writer.write(first);
             }
-
-            tmpWriter = new BufferedWriter(new FileWriter(tmpFile));
-            String line;
-            while (srcReader != null && (line = srcReader.readLine()) != null) {
-                tmpWriter.write(line);
-                tmpWriter.newLine();
+            char[] buffer = new char[8192];
+            int read;
+            while ((read = srcReader.read(buffer, 0, buffer.length)) >= 0) {
+                writer.write(buffer, 0, read);
             }
-
-            tmpWriter.flush();
-        } catch (IOException ioex) {
-            logger.log(Level.SEVERE,
-                    "Unexpected error while writing temporary PowerShell script", ioex);
-        } finally {
+        } catch (IOException | RuntimeException ex) {
             try {
-                if (tmpWriter != null) {
-                    tmpWriter.close();
-                }
-            } catch (IOException ex) {
-                logger.log(Level.SEVERE,
-                        "Unexpected error when processing temporary PowerShell script", ex);
+                Files.deleteIfExists(tmpFile.toPath());
+            } catch (IOException cleanupError) {
+                ex.addSuppressed(cleanupError);
             }
+            throw ex;
         }
-
         return tmpFile;
+    }
+
+    private PowerShellResponse localError(String message) {
+        this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
+        return PowerShellResponse.error(message, false);
     }
 
     /**
