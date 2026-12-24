@@ -17,156 +17,143 @@ package com.profesorfalken.jpowershell;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.util.concurrent.Callable;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 /**
- * Processor used to send commands to PowerShell console.<p>
- * It works as an independent thread and its results are collected using the Future interface.
+ * Reads one response until its unique marker arrives.
  * <p>
- * The end of a response is marked by a known string instead of guessed from the silence of
- * the stream: the command is followed by a line that prints a unique marker, and the reader
- * stops when it finds it. Guessing was the source of the empty responses, the truncated
- * outputs and the mixing between commands.
- *
- * @author Javier Garcia Alonso
+ * The driver writes a separator line and then {@code <marker>:True} or
+ * {@code <marker>:False}. Receiving EOF or a malformed marker is an error:
+ * partial output must never be mistaken for a successful command.
  */
-class PowerShellCommandProcessor implements Callable<String> {
+class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
 
-    /**
-     * Prefix of the line that reports whether the last command succeeded. The prefix makes
-     * the line unmistakable: without it, the last line of a command that happens to be
-     * "True" or "False" could be taken for the status.
-     */
-    static final String STATUS_PREFIX = "JPWR-STATUS:";
-
-    /**
-     * Terminal control sequences (cursor keys, colours, window title...) that PowerShell
-     * emits when its console host detects a terminal. They carry no useful information.
-     */
     private static final Pattern ANSI_ESCAPES = Pattern.compile(
-            "\u001B\\[[0-9;?]*[A-Za-z]"          // CSI: ESC [ ... letra
-                    + "|\u001B\\][^\u0007]*\u0007"    // OSC: ESC ] ... BEL
-                    + "|\u001B[()][A-Za-z0-9]");      // juego de caracteres
+            "\u001B\\[[0-9;?]*[A-Za-z]"
+                    + "|\u001B\\][^\u0007]*\u0007"
+                    + "|\u001B[()][A-Za-z0-9]");
 
-    /**
-     * Characters read per iteration. Reading one by one was correct but slow for large
-     * outputs: a 100 KB response took several hundred milliseconds.
-     */
     private static final int READ_BUFFER_SIZE = 8192;
 
     private final BufferedReader reader;
-
     private final Process process;
-
-    private final String marker;
-
     private final int waitPause;
+    private final String marker;
+    private volatile boolean closed;
 
-    private volatile boolean closed = false;
-
-    /**
-     * Result of the last command, as reported by PowerShell right before the end marker,
-     * or null when the backend did not report it.
-     */
-    private Boolean lastCommandSucceeded = null;
-
-    /**
-     * Constructor that takes the output and the input of the PowerShell session
-     *
-     * @param process      the PowerShell process, used to detect the end of the stream
-     * @param waitPause    the wait pause in milliseconds between reads
-     * @param marker       the string that marks the end of the response
-     */
-    public PowerShellCommandProcessor(Process process, int waitPause, String marker) {
+    PowerShellCommandProcessor(BufferedReader reader, Process process, int waitPause, String marker) {
+        this.reader = reader;
         this.process = process;
-        this.reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
         this.waitPause = waitPause;
         this.marker = marker;
     }
 
-    /**
-     * Returns the result of the last command when PowerShell reported it.
-     *
-     * @return TRUE if the command succeeded, FALSE if it failed, null if not reported
-     */
-    public Boolean getLastCommandSucceeded() {
-        return this.lastCommandSucceeded;
-    }
-
-    /**
-     * Calls the command and returns its output
-     *
-     * @return String output of call, without the end marker
-     * @throws InterruptedException error when reading data
-     */
-    public String call() throws InterruptedException {
+    @Override
+    public PowerShellResponse call() throws InterruptedException {
         StringBuilder rawOutput = new StringBuilder();
+        int searchOffset = 0;
 
         try {
             char[] buffer = new char[READ_BUFFER_SIZE];
-            while (!this.closed) {
-                if (this.reader.ready()) {
-                    int read = this.reader.read(buffer, 0, buffer.length);
-                    if (read < 0) {
-                        // The process closed its output: there will be no marker
-                        break;
-                    }
-                    rawOutput.append(buffer, 0, read);
-                    if (rawOutput.indexOf(this.marker) >= 0) {
-                        break;
-                    }
+            while (!closed) {
+                if (!reader.ready() && process.isAlive()) {
+                    Thread.sleep(waitPause);
                     continue;
                 }
 
-                if (!this.process.isAlive()) {
-                    // Without a marker, whatever was collected is all the output there is
+                int read = reader.read(buffer, 0, buffer.length);
+                if (read < 0) {
                     break;
                 }
+                rawOutput.append(buffer, 0, read);
 
-                Thread.sleep(this.waitPause);
+                int markerIndex = rawOutput.indexOf(marker, searchOffset);
+                if (markerIndex >= 0) {
+                    if (hasLineBreakAfter(rawOutput, markerIndex + marker.length())) {
+                        // The status is after the marker: wait for its complete line too.
+                        break;
+                    }
+                    searchOffset = markerIndex;
+                } else {
+                    // Keep only the overlap that could contain the beginning of a marker.
+                    searchOffset = Math.max(0, rawOutput.length() - marker.length() + 1);
+                }
             }
-        } catch (IOException ioe) {
+        } catch (IOException ex) {
             Logger.getLogger(PowerShell.class.getName()).log(Level.SEVERE,
-                    "Unexpected error reading PowerShell output", ioe);
+                    "Unexpected error reading PowerShell output", ex);
+            return PowerShellResponse.error(clean(rawOutput.toString()), false);
         }
 
-        String output = rawOutput.toString();
-
-        // Everything from the marker on belongs to the protocol, not to the command
-        int markerIndex = output.indexOf(this.marker);
-        if (markerIndex >= 0) {
-            output = output.substring(0, markerIndex);
+        String output = clean(rawOutput.toString());
+        int markerIndex = output.indexOf(marker);
+        if (markerIndex < 0) {
+            return PowerShellResponse.error(output, false);
         }
 
-        output = ANSI_ESCAPES.matcher(output).replaceAll("");
-
-        // The status is extracted before trimming: trimming first swallowed the last CRLF
-        // of the command and left an orphan "\r" with Windows line endings
-        int end = output.length();
-        while (end > 0 && (output.charAt(end - 1) == '\n' || output.charAt(end - 1) == '\r')) {
-            end--;
+        PowerShellCommandStatus status = readStatus(output, markerIndex);
+        if (status == PowerShellCommandStatus.UNKNOWN) {
+            return PowerShellResponse.error(output.substring(0, markerIndex), false);
         }
 
-        int lastBreak = output.lastIndexOf('\n', end - 1);
-        String lastLine = (lastBreak >= 0) ? output.substring(lastBreak + 1, end) : output.substring(0, end);
+        String commandOutput = output.substring(0, markerIndex);
+        // Remove exactly the separator written by the driver. Every line break
+        // belonging to the user output is preserved.
+        commandOutput = removeLastLineBreak(commandOutput);
 
-        if (lastLine.startsWith(STATUS_PREFIX)) {
-            this.lastCommandSucceeded = Boolean
-                    .valueOf(lastLine.substring(STATUS_PREFIX.length()).trim());
-            output = (lastBreak >= 0) ? output.substring(0, lastBreak) : "";
-        }
-
-        return output.replaceAll("[\\r\\n]+$", "");
+        return new PowerShellResponse(false, commandOutput, false, status);
     }
 
-    /**
-     * Closes the command processor, canceling the current work if not finish
-     */
-    public void close() {
-        this.closed = true;
+    private static boolean hasLineBreakAfter(StringBuilder output, int offset) {
+        for (int i = offset; i < output.length(); i++) {
+            char current = output.charAt(i);
+            if (current == '\r' || current == '\n') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private PowerShellCommandStatus readStatus(String output, int markerIndex) {
+        int statusStart = markerIndex + marker.length();
+        if (statusStart >= output.length() || output.charAt(statusStart) != ':') {
+            return PowerShellCommandStatus.UNKNOWN;
+        }
+
+        int statusEnd = statusStart + 1;
+        while (statusEnd < output.length()
+                && output.charAt(statusEnd) != '\r' && output.charAt(statusEnd) != '\n') {
+            statusEnd++;
+        }
+
+        String value = output.substring(statusStart + 1, statusEnd);
+        if ("True".equalsIgnoreCase(value)) {
+            return PowerShellCommandStatus.SUCCESS;
+        }
+        if ("False".equalsIgnoreCase(value)) {
+            return PowerShellCommandStatus.FAILURE;
+        }
+        return PowerShellCommandStatus.UNKNOWN;
+    }
+
+    private static String clean(String output) {
+        return ANSI_ESCAPES.matcher(output).replaceAll("");
+    }
+
+    private static String removeLastLineBreak(String output) {
+        if (output.endsWith("\r\n")) {
+            return output.substring(0, output.length() - 2);
+        }
+        if (output.endsWith("\n") || output.endsWith("\r")) {
+            return output.substring(0, output.length() - 1);
+        }
+        return output;
+    }
+
+    void close() {
+        closed = true;
     }
 }

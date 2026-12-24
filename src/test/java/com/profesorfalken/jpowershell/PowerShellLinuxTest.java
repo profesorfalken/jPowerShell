@@ -70,7 +70,7 @@ public class PowerShellLinuxTest {
             Assert.assertFalse("Should not time out", response.isTimeout());
             Assert.assertFalse("Should not be in error", response.isError());
             Assert.assertTrue("Unexpected format: " + response.getCommandOutput(),
-                    response.getCommandOutput().matches("\\d{4}-\\d{2}-\\d{2}"));
+                    response.getCommandOutput().trim().matches("\\d{4}-\\d{2}-\\d{2}"));
         }
     }
 
@@ -125,7 +125,7 @@ public class PowerShellLinuxTest {
                 PowerShellResponse response = powerShell.executeCommand("Write-Output '" + expected + "'");
 
                 Assert.assertEquals("Crossed response on iteration " + i,
-                        expected, response.getCommandOutput());
+                        expected, response.getCommandOutput().trim());
             }
         }
     }
@@ -220,6 +220,63 @@ public class PowerShellLinuxTest {
 
             Assert.assertFalse("A command without output should not time out", response.isTimeout());
             Assert.assertEquals("", response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testParseErrorIsReportedAndSessionRecovers() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand("Write-Output )");
+
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+            Assert.assertTrue(response.getCommandOutput().contains("Unexpected token"));
+
+            response = powerShell.executeCommand("Write-Output 'recovered'");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("recovered" + System.lineSeparator(), response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testProcessExitIsAnIncompleteResponse() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand("Write-Output 'before'; exit 7");
+
+            Assert.assertTrue(response.isError());
+            Assert.assertFalse(response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            Assert.assertTrue(response.getCommandOutput().contains("before"));
+
+            try {
+                powerShell.executeCommand("Write-Output 'after'");
+                Assert.fail("A broken session must not execute more commands");
+            } catch (IllegalStateException expected) {
+                Assert.assertTrue(expected.getMessage().contains("no longer usable"));
+            }
+        }
+    }
+
+    @Test
+    public void testTrailingBlankLinesArePreserved() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "Write-Output 'a'; Write-Output ''; Write-Output ''");
+
+            String newLine = System.lineSeparator();
+            Assert.assertEquals("a" + newLine + newLine + newLine, response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testSessionStateSurvivesCommandDriver() {
+        try (PowerShell powerShell = openSession()) {
+            powerShell.executeCommand("$jpwsTestValue = 41; function jpwsTestFunction { 'function-ok' }");
+            PowerShellResponse response = powerShell.executeCommand(
+                    "$jpwsTestValue++; Write-Output $jpwsTestValue; jpwsTestFunction");
+
+            String newLine = System.lineSeparator();
+            Assert.assertEquals("42" + newLine + "function-ok" + newLine, response.getCommandOutput());
         }
     }
 }
