@@ -173,6 +173,22 @@ public class MarkerProtocolTest {
     }
 
     @Test
+    public void userCarriageReturnBeforeUnixSeparatorIsPreserved() throws Exception {
+        PowerShellResponse response = response("abc\r\n" + MARKER + ":True\n", true);
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("abc\r", response.getCommandOutput());
+    }
+
+    @Test
+    public void userLineFeedBeforeWindowsSeparatorIsPreserved() throws Exception {
+        PowerShellResponse response = response("abc\n\r\n" + MARKER + ":True\r\n", true);
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("abc\n", response.getCommandOutput());
+    }
+
+    @Test
     public void ansiSequencesAreRemovedWithoutLosingOutput() throws Exception {
         String esc = "\u001B";
         String raw = esc + "[?1h" + esc + "[?1lout\n\n" + esc + "[?1h"

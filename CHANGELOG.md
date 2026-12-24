@@ -13,6 +13,8 @@
 ### Fixed
 
 - Incomplete responses, EOF, process termination, malformed trailers, split CRLF and read/write/interruption failures can no longer look like successful commands.
+- Unix console I/O is always UTF-8, independent of the JVM default charset. Trailer-aware framing preserves a user `CR` or `LF` immediately before the protocol separator.
+- Invalid script calls now reject closed or invalidated sessions like every other operation.
 - Parsing errors, non-terminating errors and native non-zero exit codes are reported as `FAILURE`.
 - Formatted output and CLIXML cannot leak into the following response.
 - Driver variables are isolated from user variables and functions.
@@ -28,16 +30,22 @@
 - Output is formatted with `Out-String` and buffered by `Invoke()`; incremental public streaming is not provided.
 - Normal output is rendered before Error, Warning, Verbose, Debug and Information records; original stream interleaving and Progress records are not preserved.
 - `FAILURE` uses `HadErrors`, so any captured error can fail a command even if a later statement succeeds.
-- Direct `exit` statements produce `UNKNOWN` only when executed. Indirect `exit` calls and `exit` inside external `.ps1` files follow SDK runspace semantics and are not rewritten; see README.
+- Direct `exit` statements are rewritten to `[System.Environment]::Exit(0)` and produce `UNKNOWN` only when executed; user code cannot catch them, and the original exit expression/code is not preserved. Indirect `exit` calls and `exit` inside external `.ps1` files follow SDK runspace semantics and are not rewritten; see README.
+- Callbacks are now all invoked in order instead of only the first. A callback exception propagates and skips later callbacks; previously callback exceptions were logged and hidden.
 - Invalid configuration values throw `IllegalArgumentException` and leave previous settings unchanged.
 - A missing script normally returns `FAILURE` while keeping the session usable.
 - `isLastCommandInError()` is deprecated and fails closed for `UNKNOWN`; use `getCommandStatus()` instead.
-- Java 8 cannot guarantee termination of detached child processes on Unix. Windows uses `taskkill /T /F` for the process tree.
+- `close()` can cancel an ongoing command and retries temporary-file deletion on later calls; it cannot interrupt an arbitrary user-supplied `BufferedReader`.
+- Windows process-tree cleanup with `taskkill /T /F` is best effort and can be incomplete if the PID is unavailable, the command fails or cleanup is interrupted again. Java 8 cannot guarantee termination of detached child processes on Unix.
 
 ### Validation performed locally
 
-- `mvn clean verify`: 64 tests, 0 failures, 0 errors, 0 skipped.
-- JaCoCo: approximately 84% line coverage and 69% branch coverage.
-- Real `pwsh` stress checks: 100 KB and 1 MB commands/output, concurrent calls, caller interruption and startup interruption.
-- The 1 MB functional check completed in approximately 307 ms in the local environment.
+- `mvn clean verify`: 75 tests, 0 failures, 0 errors, 0 skipped.
+- JaCoCo: 83.79% line coverage (522/623) and 70.70% branch coverage (181/256).
+- The automated real-`pwsh` suite includes 1 MB commands/output, concurrent calls and caller interruption.
+
+### Additional manual checks (not automated in this repository)
+
+- Startup interruption was checked on Linux with a temporary harness that verified process termination, interrupt preservation and temporary-file cleanup. The harness and its log are not included in the repository.
+- UTF-8 output was also verified manually with JVMs forced to `US-ASCII` and `UTF-16`; those temporary harnesses are not included in the repository.
 - Windows and macOS jobs are defined in CI, but were not executed in the local Linux environment.

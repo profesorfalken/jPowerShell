@@ -17,6 +17,8 @@ A small Java API for executing PowerShell commands and scripts. It supports one-
 
 ## Installation
 
+> **Release status:** this source tree prepares version 3.4.0. The Maven Central coordinates below become valid only after the maintainers publish that version; this branch does not publish artifacts by itself.
+
 ```xml
 <dependency>
   <groupId>com.profesorfalken</groupId>
@@ -42,10 +44,10 @@ try (PowerShell powerShell = PowerShell.openSession()) {
     PowerShellResponse response = powerShell.executeCommand(
             "Get-Process | Select-Object -First 5");
 
-    if (response.getCommandStatus() == PowerShellCommandStatus.FAILURE) {
-        System.err.println(response.getCommandOutput());
-    } else {
+    if (response.getCommandStatus() == PowerShellCommandStatus.SUCCESS) {
         System.out.print(response.getCommandOutput());
+    } else {
+        System.err.println(response.getCommandOutput());
     }
 }
 ```
@@ -93,7 +95,7 @@ try (PowerShell powerShell = PowerShell.openSession()) {
 }
 ```
 
-Every supplied callback receives the same response. Callback exceptions propagate to the caller instead of being hidden.
+Callbacks are invoked in order and each receives the same response. If a callback throws, later callbacks are skipped and the exception propagates to the caller instead of being hidden.
 
 ## Configuration
 
@@ -131,6 +133,10 @@ if (response.isTimeout()) {
 ```
 
 After invalidation, further commands throw `IllegalStateException`. Close the old session before opening another one.
+
+### Closing and temporary files
+
+`close()` uses an independent lock, so it can cancel an ongoing command instead of waiting for `maxWait`. Temporary driver and script deletion is retried on later `close()` calls. The method cannot interrupt an arbitrary user-supplied `BufferedReader`; after closing, any subsequent command or script call is rejected with `IllegalStateException`.
 
 ## Selecting the executable
 
@@ -179,11 +185,11 @@ The following behavior is intentional and important for compatibility:
 - Normal output is rendered first, followed by Error, Warning, Verbose, Debug and Information records. Their original interleaving is not preserved. Progress records are not rendered.
 - `FAILURE` is based on `HadErrors`, so any captured error can fail a command even if a later statement succeeds.
 - Line breaks belonging to command output, including trailing blank lines, are preserved. Only the protocol separator is removed.
-- An `exit` statement in the submitted command text is rewritten to an internal exception and produces `UNKNOWN` only if that branch executes. Defining a function containing `exit`, or placing it in a branch that does not execute, is allowed. `break` and `continue` keep their normal SDK behavior inside loops.
+- An `exit` statement in the submitted command text is rewritten to `[System.Environment]::Exit(0)`. It cannot be caught by user code and terminates the process only if that branch executes; Java then returns an incomplete response with `UNKNOWN` and invalidates the session. The original exit expression and process code are not preserved. Defining a function containing `exit`, or placing it in a branch that does not execute, is allowed. `break` and `continue` keep their normal SDK behavior inside loops.
 - Indirect `exit` calls created at runtime with `[scriptblock]::Create`, `Invoke-Expression`, or inside an external `.ps1` file are not rewritten. They follow the SDK runspace semantics and might not terminate the host. Avoid `exit` in scripts; use `return` for normal completion or `throw` for failure.
 - Actual process termination, such as `[System.Environment]::Exit(7)` or a crash, produces an incomplete response with `UNKNOWN` and invalidates the session.
 
-On Windows, forced cleanup uses `taskkill.exe /T /F` for the PowerShell process tree and then terminates the `cmd.exe` wrapper. Java 8 has no portable process-tree API on Unix; only the direct process is guaranteed to be terminated there, so detached child processes can survive.
+On Windows, forced cleanup attempts `taskkill.exe /T /F` for the PowerShell process tree, even if the `cmd.exe` wrapper has exited, and then terminates the wrapper. This is best effort: if the PID is unavailable, `taskkill` fails or cleanup is interrupted again, child processes can survive. Java 8 has no portable process-tree API on Unix; only the direct process is guaranteed to be terminated there, so detached child processes can survive.
 
 Windows sessions currently start with `-ExecutionPolicy Bypass` for compatibility. Execute only trusted commands and scripts.
 

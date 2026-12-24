@@ -17,6 +17,8 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.File;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
@@ -35,6 +37,12 @@ public class PowerShellConfigTest {
             Assert.assertEquals(10000, settings.maxWait);
             Assert.assertNull(settings.tempFolder);
         }
+    }
+
+    @Test
+    public void unixConsoleEncodingIsAlwaysUtf8() {
+        Assert.assertEquals(StandardCharsets.UTF_8, PowerShell.consoleCharset(false));
+        Assert.assertEquals(Charset.defaultCharset(), PowerShell.consoleCharset(true));
     }
 
     @Test

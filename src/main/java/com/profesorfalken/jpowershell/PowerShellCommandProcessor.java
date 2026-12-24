@@ -93,9 +93,17 @@ class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
         int markerIndex = output.indexOf(marker);
         String commandOutput = output;
         if (markerIndex >= 0) {
-            // Remove exactly the separator written by the driver for every complete
-            // marker, including UNKNOWN and malformed statuses.
-            commandOutput = removeLastLineBreak(output.substring(0, markerIndex));
+            int separatorLength = trailerLineEndingLength(output, markerIndex);
+            if (separatorLength > 0) {
+                commandOutput = removeProtocolSeparator(
+                        output.substring(0, markerIndex), separatorLength);
+                if (commandOutput == null) {
+                    return PowerShellResponse.error(output.substring(0, markerIndex), false);
+                }
+            } else {
+                // Best effort for a malformed trailer; valid trailers never use this path.
+                commandOutput = removeLastLineBreak(output.substring(0, markerIndex));
+            }
         }
         if (!trailerComplete || markerIndex < 0) {
             return PowerShellResponse.error(commandOutput, false);
@@ -120,6 +128,19 @@ class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
             }
         }
         return false;
+    }
+
+    private static int trailerLineEndingLength(String output, int markerIndex) {
+        for (int i = markerIndex; i < output.length(); i++) {
+            char current = output.charAt(i);
+            if (current == '\n') {
+                return 1;
+            }
+            if (current == '\r') {
+                return i + 1 < output.length() && output.charAt(i + 1) == '\n' ? 2 : -1;
+            }
+        }
+        return -1;
     }
 
     private PowerShellCommandStatus readStatus(String output, int markerIndex) {
@@ -154,6 +175,14 @@ class PowerShellCommandProcessor implements Callable<PowerShellResponse> {
 
     private static String clean(String output) {
         return ANSI_ESCAPES.matcher(output).replaceAll("");
+    }
+
+    private static String removeProtocolSeparator(String output, int separatorLength) {
+        String separator = separatorLength == 2 ? "\r\n" : "\n";
+        if (!output.endsWith(separator)) {
+            return null;
+        }
+        return output.substring(0, output.length() - separatorLength);
     }
 
     private static String removeLastLineBreak(String output) {

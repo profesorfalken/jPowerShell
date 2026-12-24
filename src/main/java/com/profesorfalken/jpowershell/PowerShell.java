@@ -27,7 +27,9 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -63,6 +65,8 @@ public class PowerShell implements AutoCloseable {
     // next command
     private volatile boolean broken = false;
     private final AtomicBoolean terminationStarted = new AtomicBoolean();
+    private final Object closeLock = new Object();
+    private final Set<File> temporaryScripts = ConcurrentHashMap.newKeySet();
     private ExecutorService executor;
 
     //Default PowerShell executable path
@@ -102,6 +106,10 @@ public class PowerShell implements AutoCloseable {
 
     PowerShellSettings currentSettings() {
         return settings;
+    }
+
+    static Charset consoleCharset(boolean windows) {
+        return windows ? Charset.defaultCharset() : StandardCharsets.UTF_8;
     }
 
     private static String setting(Map<String, String> config, String key) {
@@ -187,9 +195,10 @@ public class PowerShell implements AutoCloseable {
         boolean initialized = false;
         try {
             this.driverFile = PowerShellDriver.createTempFile();
-            String codePage = PowerShellCodepage.getIdentifierByCodePageName(Charset.defaultCharset().name());
+            Charset charset = consoleCharset(OSDetector.isWindows());
             ProcessBuilder pb;
             if (OSDetector.isWindows()) {
+                String codePage = PowerShellCodepage.getIdentifierByCodePageName(charset.name());
                 pb = new ProcessBuilder("cmd.exe", "/c", "chcp", codePage, ">", "NUL", "&",
                         powerShellExecutablePath, "-ExecutionPolicy", "Bypass", "-NoLogo", "-NonInteractive",
                         "-NoProfile", "-File", driverFile.getAbsolutePath());
@@ -205,7 +214,6 @@ public class PowerShell implements AutoCloseable {
                         "Cannot execute PowerShell. Process exited with code " + process.exitValue());
             }
 
-            Charset charset = Charset.defaultCharset();
             this.commandWriter = new BufferedWriter(new OutputStreamWriter(
                     new BufferedOutputStream(process.getOutputStream()), charset));
             this.commandReader = new BufferedReader(new InputStreamReader(process.getInputStream(), charset));
@@ -244,6 +252,21 @@ public class PowerShell implements AutoCloseable {
             } catch (IOException ex) {
                 logger.log(Level.WARNING, "Cannot delete PowerShell driver " + driverFile, ex);
             }
+        }
+    }
+
+    private void deleteTemporaryScript(File file) {
+        try {
+            Files.deleteIfExists(file.toPath());
+            temporaryScripts.remove(file);
+        } catch (IOException ex) {
+            logger.log(Level.WARNING, "Cannot delete temporary script " + file, ex);
+        }
+    }
+
+    private void deleteTemporaryScripts() {
+        for (File file : temporaryScripts) {
+            deleteTemporaryScript(file);
         }
     }
 
@@ -356,12 +379,12 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Allows to chain command executions providing a more fluent API.<p>
-     * <p>
-     * This method allows also to optionally handle the response in a closure
+     * Executes a command and invokes optional callbacks in order. Every callback receives
+     * the same response. If a callback throws, later callbacks are skipped and the exception
+     * propagates to the caller.
      *
      * @param command         the command to execute
-     * @param responseHandlers optional callbacks; every callback receives the same response
+     * @param responseHandlers optional callbacks invoked in order
      * @return The {@link PowerShell} instance
      */
     public PowerShell executeCommandAndChain(String command, PowerShellResponseHandler... responseHandlers) {
@@ -411,6 +434,7 @@ public class PowerShell implements AutoCloseable {
      * @return response with the output and status of the script
      */
     public synchronized PowerShellResponse executeScript(String scriptPath, String params) {
+        checkSessionState();
         if (scriptPath == null || scriptPath.trim().isEmpty()) {
             return localError("Script path cannot be blank");
         }
@@ -453,6 +477,7 @@ public class PowerShell implements AutoCloseable {
      * @return response with the output and status of the script
      */
     public synchronized PowerShellResponse executeScript(BufferedReader srcReader, String params) {
+        checkSessionState();
         if (srcReader == null) {
             return localError("Script buffered reader cannot be null");
         }
@@ -460,17 +485,14 @@ public class PowerShell implements AutoCloseable {
         File tmpFile = null;
         try {
             tmpFile = writeTempScript(srcReader);
+            temporaryScripts.add(tmpFile);
             return executeScript(tmpFile.getAbsolutePath(), params);
         } catch (IOException ex) {
             logger.log(Level.SEVERE, "Unexpected error while writing temporary PowerShell script", ex);
             return localError("IO error writing temporary script: " + ex.getMessage());
         } finally {
             if (tmpFile != null) {
-                try {
-                    Files.deleteIfExists(tmpFile.toPath());
-                } catch (IOException ex) {
-                    logger.log(Level.WARNING, "Cannot delete temporary script " + tmpFile, ex);
-                }
+                deleteTemporaryScript(tmpFile);
             }
         }
     }
@@ -507,58 +529,64 @@ public class PowerShell implements AutoCloseable {
 
     /**
      * Closes all the resources used to maintain the PowerShell context.
-     * This method is idempotent and also works after a timeout or a partial initialization.
+     * This method is idempotent, can cancel an ongoing command and also works after
+     * a timeout or a partial initialization. Temporary deletion is retried on later calls.
      */
     @Override
-    public synchronized void close() {
-        if (this.closed) {
-            return;
-        }
-        this.closed = true;
+    public void close() {
+        synchronized (closeLock) {
+            if (this.closed) {
+                deleteDriverFile();
+                deleteTemporaryScripts();
+                return;
+            }
+            this.closed = true;
 
-        try {
-            if (process != null && process.isAlive() && !this.broken && commandWriter != null) {
-                // Closing stdin ends the driver loop without another command round triprocess.
-                commandWriter.close();
-                if (!process.waitFor(2, TimeUnit.SECONDS)) {
+            try {
+                if (process != null && process.isAlive() && !this.broken && commandWriter != null) {
+                    // Closing stdin ends the driver loop without another command round trip.
+                    commandWriter.close();
+                    if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                        terminateProcess();
+                    }
+                } else {
                     terminateProcess();
                 }
-            } else {
+            } catch (IOException ex) {
+                logger.log(Level.WARNING, "Unexpected error when closing PowerShell", ex);
                 terminateProcess();
-            }
-        } catch (IOException ex) {
-            logger.log(Level.WARNING, "Unexpected error when closing PowerShell", ex);
-            terminateProcess();
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            terminateProcess();
-        } finally {
-            if (commandWriter != null) {
-                try {
-                    commandWriter.close();
-                } catch (IOException ex) {
-                    logger.log(Level.FINE, "Cannot close PowerShell input", ex);
-                }
-            }
-            if (commandReader != null) {
-                try {
-                    commandReader.close();
-                } catch (IOException ex) {
-                    logger.log(Level.FINE, "Cannot close PowerShell output", ex);
-                }
-            }
-            if (this.executor != null) {
-                this.executor.shutdownNow();
-                if (!Thread.currentThread().isInterrupted()) {
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                terminateProcess();
+            } finally {
+                if (commandWriter != null) {
                     try {
-                        this.executor.awaitTermination(5, TimeUnit.SECONDS);
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        logger.log(Level.FINE, "Interrupted while shutting down thread pool", ex);
+                        commandWriter.close();
+                    } catch (IOException ex) {
+                        logger.log(Level.FINE, "Cannot close PowerShell input", ex);
                     }
                 }
+                if (commandReader != null) {
+                    try {
+                        commandReader.close();
+                    } catch (IOException ex) {
+                        logger.log(Level.FINE, "Cannot close PowerShell output", ex);
+                    }
+                }
+                if (this.executor != null) {
+                    this.executor.shutdownNow();
+                    if (!Thread.currentThread().isInterrupted()) {
+                        try {
+                            this.executor.awaitTermination(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            logger.log(Level.FINE, "Interrupted while shutting down thread pool", ex);
+                        }
+                    }
+                }
+                deleteDriverFile();
+                deleteTemporaryScripts();
             }
-            deleteDriverFile();
         }
     }
 
@@ -575,28 +603,41 @@ public class PowerShell implements AutoCloseable {
     }
 
     private void terminateProcess() {
-        if (process == null || !process.isAlive() || !terminationStarted.compareAndSet(false, true)) {
+        if (process == null || !terminationStarted.compareAndSet(false, true)) {
             return;
         }
 
-        logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.processId);
-        if (OSDetector.isWindows() && this.processId > 0) {
-            killWindowsProcessTree();
-        }
-        if (process.isAlive()) {
-            process.destroyForcibly();
-        }
+        boolean restoreInterrupt = Thread.interrupted();
         try {
-            if (process.isAlive() && !process.waitFor(500, TimeUnit.MILLISECONDS)) {
-                logger.log(Level.FINE, "PowerShell process did not exit after destroyForcibly()");
+            // Even if cmd.exe is gone, its PowerShell child and descendants may still live.
+            if (!process.isAlive() && !(OSDetector.isWindows() && this.processId > 0)) {
+                return;
             }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
+
+            logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.processId);
+            if (OSDetector.isWindows() && this.processId > 0) {
+                restoreInterrupt |= killWindowsProcessTree();
+            }
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+            try {
+                if (process.isAlive() && !process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    logger.log(Level.FINE, "PowerShell process did not exit after destroyForcibly()");
+                }
+            } catch (InterruptedException ex) {
+                restoreInterrupt = true;
+            }
+        } finally {
+            if (restoreInterrupt) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
-    private void killWindowsProcessTree() {
+    private boolean killWindowsProcessTree() {
         Process killer = null;
+        boolean interrupted = false;
         try {
             killer = new ProcessBuilder("taskkill.exe", "/PID", Long.toString(this.processId), "/T", "/F")
                     .redirectErrorStream(true)
@@ -611,7 +652,7 @@ public class PowerShell implements AutoCloseable {
         } catch (IOException ex) {
             logger.log(Level.WARNING, "Cannot kill the PowerShell process tree for PID " + this.processId, ex);
         } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
+            interrupted = true;
         } finally {
             if (killer != null) {
                 if (killer.isAlive()) {
@@ -624,6 +665,7 @@ public class PowerShell implements AutoCloseable {
                 }
             }
         }
+        return interrupted;
     }
 
     private void checkSessionState() {

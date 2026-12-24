@@ -35,17 +35,17 @@ jobs:
 
       - name: Check PowerShell (Linux/macOS)
         if: runner.os != 'Windows'
-        run: pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+        run: pwsh -NoProfile -Command "\$PSVersionTable.PSVersion.ToString()"
 
       - name: Check Windows PowerShell
         if: runner.os == 'Windows'
         shell: powershell
-        run: '$PSVersionTable.PSVersion.ToString()'
+        run: "$PSVersionTable.PSVersion.ToString()"
 
       - name: Check pwsh on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: '$PSVersionTable.PSVersion.ToString()'
+        run: "$PSVersionTable.PSVersion.ToString()"
 
       - name: Build, test and check coverage
         run: mvn -B -ntp verify
@@ -75,14 +75,20 @@ jobs:
             target/site/jacoco/
           if-no-files-found: error
 
+      - name: Clean reports before pwsh pass
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Remove-Item -Recurse -Force target/surefire-reports -ErrorAction SilentlyContinue
+
       - name: Test with pwsh on Windows
+        id: pwsh-tests
         if: runner.os == 'Windows'
         env:
           JPOWERSHELL_EXECUTABLE: pwsh
         run: mvn -B -ntp surefire:test
 
       - name: Check pwsh test results on Windows
-        if: always() && runner.os == 'Windows'
+        if: always() && runner.os == 'Windows' && steps.pwsh-tests.outcome != 'skipped'
         shell: pwsh
         run: |
           $reports = @(Get-ChildItem target/surefire-reports/TEST-*.xml -ErrorAction SilentlyContinue)
@@ -97,7 +103,7 @@ jobs:
           }
 
       - name: Upload pwsh reports on Windows
-        if: always() && runner.os == 'Windows'
+        if: always() && runner.os == 'Windows' && steps.pwsh-tests.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
           name: reports-windows-latest-jdk${{ matrix.java }}-pwsh

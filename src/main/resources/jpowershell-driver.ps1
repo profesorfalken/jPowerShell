@@ -38,8 +38,8 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
             }
             $__jpwsStatus = $false
         } else {
-            # Replace exit statements from the end so AST offsets remain valid. Only an
-            # executed branch throws; function definitions and valid loops are unaffected.
+            # Replace exit statements from the end so AST offsets remain valid. Environment.Exit
+            # cannot be caught by user code; only an executed branch terminates the process.
             $__jpwsExits = @($__jpwsAst.FindAll({
                 param($__jpwsNode)
                 $__jpwsNode -is [System.Management.Automation.Language.ExitStatementAst]
@@ -47,8 +47,10 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
             for ($__jpwsIndex = $__jpwsExits.Count - 1; $__jpwsIndex -ge 0; $__jpwsIndex--) {
                 $__jpwsStart = $__jpwsExits[$__jpwsIndex].Extent.StartOffset
                 $__jpwsLength = $__jpwsExits[$__jpwsIndex].Extent.EndOffset - $__jpwsStart
+                # The original expression and exit code are intentionally not preserved:
+                # Java exposes UNKNOWN and invalidates the session instead of a process code.
                 $__jpwsText = $__jpwsText.Remove($__jpwsStart, $__jpwsLength).Insert(
-                    $__jpwsStart, "throw '__JPOWERSHELL_EXIT__'")
+                    $__jpwsStart, '[System.Environment]::Exit(0)')
             }
 
             $__jpwsPs = [System.Management.Automation.PowerShell]::Create()
@@ -78,12 +80,8 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
             }
         }
     } catch {
-        if ($_.ToString().Contains('__JPOWERSHELL_EXIT__')) {
-            $__jpwsStatus = 'UNKNOWN'
-        } else {
-            [System.Console]::Out.WriteLine($_.ToString())
-            $__jpwsStatus = $false
-        }
+        [System.Console]::Out.WriteLine($_.ToString())
+        $__jpwsStatus = $false
     } finally {
         if ($__jpwsRunspace.RunspaceAvailability -ne 'Available') {
             $__jpwsStatus = 'UNKNOWN'

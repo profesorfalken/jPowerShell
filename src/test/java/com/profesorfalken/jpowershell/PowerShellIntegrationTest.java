@@ -54,7 +54,7 @@ public class PowerShellIntegrationTest {
     @Test
     public void testLargeCommandAndOutput() {
         StringBuilder value = new StringBuilder();
-        for (int i = 0; i < 100000; i++) {
+        for (int i = 0; i < 1000000; i++) {
             value.append('x');
         }
 
@@ -386,6 +386,17 @@ public class PowerShellIntegrationTest {
     }
 
     @Test
+    public void testTrailingCarriageReturnIsPreserved() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "[System.Console]::Out.Write('abc' + [char]13)");
+
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals("abc\r", response.getCommandOutput());
+        }
+    }
+
+    @Test
     public void testSessionStateSurvivesCommandDriver() {
         try (PowerShell powerShell = openSession()) {
             powerShell.executeCommand("$jpwsTestValue = 41; function jpwsTestFunction { 'function-ok' }");
@@ -468,6 +479,43 @@ public class PowerShellIntegrationTest {
             Assert.assertTrue(response.isError());
             Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
             assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
+    public void testExitCannotBeCaughtByUserCode() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "try { exit 7 } catch { Write-Output 'caught' }");
+
+            Assert.assertTrue(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
+    public void testExitWithPipelineTerminatesInsteadOfReturningFailure() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "try { exit 7 | Out-Null } catch { Write-Output 'caught' }");
+
+            Assert.assertTrue("status=" + response.getCommandStatus() + ", output="
+                    + response.getCommandOutput(), response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
+    public void testExitMarkerTextHasNoSpecialMeaning() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand("throw '__JPOWERSHELL_EXIT__'");
+
+            Assert.assertFalse(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS,
+                    powerShell.executeCommand("Write-Output 'alive'").getCommandStatus());
         }
     }
 

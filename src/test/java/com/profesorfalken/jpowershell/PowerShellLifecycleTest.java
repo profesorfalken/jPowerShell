@@ -16,6 +16,7 @@ package com.profesorfalken.jpowershell;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -23,6 +24,12 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 public class PowerShellLifecycleTest {
 
@@ -82,6 +89,57 @@ public class PowerShellLifecycleTest {
             Assert.assertEquals(before, driverFiles());
         } finally {
             Files.deleteIfExists(script.toPath());
+        }
+    }
+
+    @Test
+    public void closeCancelsAnOngoingCommand() throws Exception {
+        Map<String, String> config = new HashMap<>();
+        config.put("maxWait", "10000");
+        PowerShell powerShell = TestShell.open().configuration(config);
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        CountDownLatch started = new CountDownLatch(1);
+        Future<PowerShellResponse> pending = caller.submit(() -> {
+            started.countDown();
+            return powerShell.executeCommand("Start-Sleep -Seconds 30");
+        });
+
+        try {
+            Assert.assertTrue(started.await(1, TimeUnit.SECONDS));
+            Thread.sleep(500);
+            long start = System.nanoTime();
+            powerShell.close();
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            Assert.assertTrue("close() blocked for " + elapsedMillis + " ms", elapsedMillis < 5000);
+
+            try {
+                PowerShellResponse response = pending.get(5, TimeUnit.SECONDS);
+                Assert.assertTrue(response.isError());
+                Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            } catch (ExecutionException ex) {
+                Assert.assertTrue(ex.getCause() instanceof IllegalStateException);
+            }
+        } finally {
+            powerShell.close();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    public void invalidScriptCallsRejectClosedSession() {
+        PowerShell powerShell = TestShell.open();
+        powerShell.close();
+
+        assertClosed(() -> powerShell.executeScript(" "));
+        assertClosed(() -> powerShell.executeScript((BufferedReader) null));
+    }
+
+    private static void assertClosed(Runnable action) {
+        try {
+            action.run();
+            Assert.fail("A closed session must reject script calls");
+        } catch (IllegalStateException expected) {
+            Assert.assertTrue(expected.getMessage().contains("already closed"));
         }
     }
 
