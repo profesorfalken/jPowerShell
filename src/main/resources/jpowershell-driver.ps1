@@ -40,10 +40,23 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
         } else {
             # Replace exit statements from the end so AST offsets remain valid. Environment.Exit
             # cannot be caught by user code; only an executed branch terminates the process.
-            $__jpwsExits = @($__jpwsAst.FindAll({
+            $__jpwsAllExits = @($__jpwsAst.FindAll({
                 param($__jpwsNode)
                 $__jpwsNode -is [System.Management.Automation.Language.ExitStatementAst]
             }, $true))
+            # Keep only outermost exits; nested extents would otherwise overlap after replacement.
+            $__jpwsExits = @()
+            foreach ($__jpwsExit in $__jpwsAllExits) {
+                $__jpwsContained = $false
+                foreach ($__jpwsOther in $__jpwsAllExits) {
+                    if ($__jpwsOther.Extent.StartOffset -lt $__jpwsExit.Extent.StartOffset -and
+                        $__jpwsOther.Extent.EndOffset -ge $__jpwsExit.Extent.EndOffset) {
+                        $__jpwsContained = $true
+                        break
+                    }
+                }
+                if (-not $__jpwsContained) { $__jpwsExits += $__jpwsExit }
+            }
             for ($__jpwsIndex = $__jpwsExits.Count - 1; $__jpwsIndex -ge 0; $__jpwsIndex--) {
                 $__jpwsStart = $__jpwsExits[$__jpwsIndex].Extent.StartOffset
                 $__jpwsLength = $__jpwsExits[$__jpwsIndex].Extent.EndOffset - $__jpwsStart

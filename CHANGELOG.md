@@ -35,13 +35,14 @@
 - Invalid configuration values throw `IllegalArgumentException` and leave previous settings unchanged.
 - A missing script normally returns `FAILURE` while keeping the session usable.
 - `isLastCommandInError()` is deprecated and fails closed for `UNKNOWN`; use `getCommandStatus()` instead.
-- `close()` can cancel an ongoing command and retries temporary-file deletion on later calls; it cannot interrupt an arbitrary user-supplied `BufferedReader`.
+- `close()` can cancel an ongoing command without leaking `RejectedExecutionException` or `CancellationException`, and retries temporary-file deletion on later calls. Temporary scripts are registered immediately after creation, including partial scripts. It cannot interrupt an arbitrary user-supplied `BufferedReader`.
+- Nested `exit` statements are rewritten only at their outermost extent, avoiding overlapping replacements.
 - Windows process-tree cleanup with `taskkill /T /F` is best effort and can be incomplete if the PID is unavailable, the command fails or cleanup is interrupted again. Java 8 cannot guarantee termination of detached child processes on Unix.
 
 ### Validation performed locally
 
-- `mvn clean verify`: 75 tests, 0 failures, 0 errors, 0 skipped.
-- JaCoCo: 83.79% line coverage (522/623) and 70.70% branch coverage (181/256).
+- `mvn clean verify`: 78 tests, 0 failures, 0 errors, 0 skipped.
+- JaCoCo: 83.60% line coverage (525/628) and 70.38% branch coverage (183/260).
 - The automated real-`pwsh` suite includes 1 MB commands/output, concurrent calls and caller interruption.
 
 ### Additional manual checks (not automated in this repository)

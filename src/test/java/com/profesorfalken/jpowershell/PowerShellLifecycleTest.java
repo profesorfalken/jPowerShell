@@ -14,13 +14,16 @@
 package com.profesorfalken.jpowershell;
 
 import org.junit.Assert;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.concurrent.CancellationException;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -29,9 +32,16 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 public class PowerShellLifecycleTest {
+
+    @BeforeClass
+    public static void silenceExpectedProtocolErrors() {
+        java.util.logging.Logger.getLogger(PowerShell.class.getName())
+                .setLevel(java.util.logging.Level.OFF);
+    }
 
     @Test
     public void closeIsIdempotentAndDeletesDriver() throws Exception {
@@ -132,6 +142,97 @@ public class PowerShellLifecycleTest {
 
         assertClosed(() -> powerShell.executeScript(" "));
         assertClosed(() -> powerShell.executeScript((BufferedReader) null));
+    }
+
+    @Test
+    public void closeRaceDoesNotEscapeExecutorExceptions() throws Exception {
+        for (int iteration = 0; iteration < 8; iteration++) {
+            PowerShell powerShell = TestShell.open();
+            ExecutorService caller = Executors.newSingleThreadExecutor();
+            char[] chars = new char[1000000];
+            Arrays.fill(chars, 'x');
+            String command = "Write-Output '" + new String(chars) + "'";
+            Future<PowerShellResponse> pending = caller.submit(() -> powerShell.executeCommand(command));
+            try {
+                Thread.sleep(1);
+                powerShell.close();
+                try {
+                    PowerShellResponse response = pending.get(10, TimeUnit.SECONDS);
+                    Assert.assertTrue(response.isError()
+                            || response.getCommandStatus() == PowerShellCommandStatus.SUCCESS);
+                } catch (ExecutionException ex) {
+                    Assert.assertFalse(ex.getCause() instanceof CancellationException);
+                    Assert.assertFalse(ex.getCause() instanceof RejectedExecutionException);
+                    Assert.assertTrue("Unexpected exception: " + ex.getCause(),
+                            ex.getCause() instanceof IllegalStateException);
+                }
+            } finally {
+                powerShell.close();
+                caller.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    public void temporaryScriptIsRegisteredWhileReaderIsBlocked() throws Exception {
+        File tempFolder = Files.createTempDirectory("jpws-blocked-reader").toFile();
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        BufferedReader reader = new BufferedReader(new java.io.Reader() {
+            private boolean first = true;
+
+            @Override
+            public int read(char[] buffer, int offset, int length) throws java.io.IOException {
+                if (first) {
+                    first = false;
+                    reading.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new java.io.IOException(ex);
+                    }
+                }
+                throw new java.io.IOException("stop");
+            }
+
+            @Override
+            public void close() {
+                // Nothing to close.
+            }
+        });
+
+        Map<String, String> config = new HashMap<>();
+        config.put("tempFolder", tempFolder.getAbsolutePath());
+        PowerShell powerShell = TestShell.open().configuration(config);
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        Future<PowerShellResponse> pending = caller.submit(() -> powerShell.executeScript(reader));
+        try {
+            Assert.assertTrue(reading.await(5, TimeUnit.SECONDS));
+            Set<File> files = temporaryScripts(powerShell);
+            Assert.assertEquals(1, files.size());
+            Assert.assertTrue(files.iterator().next().isFile());
+
+            release.countDown();
+            PowerShellResponse response = pending.get(5, TimeUnit.SECONDS);
+            Assert.assertTrue(response.isError());
+            Assert.assertTrue(temporaryScripts(powerShell).isEmpty());
+            File[] remaining = tempFolder.listFiles();
+            Assert.assertNotNull(remaining);
+            Assert.assertEquals(0, remaining.length);
+        } finally {
+            release.countDown();
+            powerShell.close();
+            caller.shutdownNow();
+            Files.deleteIfExists(tempFolder.toPath());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<File> temporaryScripts(PowerShell powerShell) throws Exception {
+        java.lang.reflect.Field field = PowerShell.class.getDeclaredField("temporaryScripts");
+        field.setAccessible(true);
+        return (Set<File>) field.get(powerShell);
     }
 
     private static void assertClosed(Runnable action) {

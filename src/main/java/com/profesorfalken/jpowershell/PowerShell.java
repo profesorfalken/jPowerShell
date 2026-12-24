@@ -29,11 +29,13 @@ import java.nio.file.Files;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -297,25 +299,27 @@ public class PowerShell implements AutoCloseable {
         String marker = "JPWS-" + id;
         PowerShellCommandProcessor commandProcessor = new PowerShellCommandProcessor(
                 commandReader, process, currentSettings.waitPause, marker);
-        Future<PowerShellResponse> result = executor.submit(commandProcessor);
-
-        // Writing in another thread keeps the timeout effective even when a large
-        // command blocks because the operating system pipe is full.
-        String commandToWrite = PowerShellDriver.request(id, command);
-        Future<?> writerResult = executor.submit(() -> {
-            try {
-                commandWriter.write(commandToWrite);
-                commandWriter.newLine();
-                commandWriter.flush();
-            } catch (IOException ex) {
-                logger.log(Level.SEVERE, "Cannot write command to PowerShell", ex);
-                invalidateSession();
-                throw new UncheckedIOException(ex);
-            }
-        });
-
+        Future<PowerShellResponse> result = null;
+        Future<?> writerResult = null;
         PowerShellResponse response;
         try {
+            result = executor.submit(commandProcessor);
+
+            // Writing in another thread keeps the timeout effective even when a large
+            // command blocks because the operating system pipe is full.
+            String commandToWrite = PowerShellDriver.request(id, command);
+            writerResult = executor.submit(() -> {
+                try {
+                    commandWriter.write(commandToWrite);
+                    commandWriter.newLine();
+                    commandWriter.flush();
+                } catch (IOException ex) {
+                    logger.log(Level.SEVERE, "Cannot write command to PowerShell", ex);
+                    invalidateSession();
+                    throw new UncheckedIOException(ex);
+                }
+            });
+
             response = result.get(currentSettings.maxWait, TimeUnit.MILLISECONDS);
             if (!response.isError()) {
                 long remaining = timeoutNanos - (System.nanoTime() - started);
@@ -324,6 +328,9 @@ public class PowerShell implements AutoCloseable {
                 }
                 writerResult.get(remaining, TimeUnit.NANOSECONDS);
             }
+        } catch (CancellationException | RejectedExecutionException ex) {
+            // close() may shut down the executor between submission and completion.
+            response = PowerShellResponse.error("", false);
         } catch (TimeoutException ex) {
             response = PowerShellResponse.error("", true);
         } catch (InterruptedException ex) {
@@ -334,10 +341,10 @@ public class PowerShell implements AutoCloseable {
             response = PowerShellResponse.error("", false);
         } finally {
             commandProcessor.close();
-            if (!result.isDone()) {
+            if (result != null && !result.isDone()) {
                 result.cancel(true);
             }
-            if (!writerResult.isDone()) {
+            if (writerResult != null && !writerResult.isDone()) {
                 writerResult.cancel(true);
             }
         }
@@ -485,7 +492,6 @@ public class PowerShell implements AutoCloseable {
         File tmpFile = null;
         try {
             tmpFile = writeTempScript(srcReader);
-            temporaryScripts.add(tmpFile);
             return executeScript(tmpFile.getAbsolutePath(), params);
         } catch (IOException ex) {
             logger.log(Level.SEVERE, "Unexpected error while writing temporary PowerShell script", ex);
@@ -500,6 +506,7 @@ public class PowerShell implements AutoCloseable {
     /** Writes a reader as UTF-8 with BOM so Windows PowerShell 5.1 also detects it. */
     private File writeTempScript(BufferedReader srcReader) throws IOException {
         File tmpFile = File.createTempFile("jpowershell_", ".ps1", currentSettings().tempFolder);
+        temporaryScripts.add(tmpFile);
         try (BufferedWriter writer = Files.newBufferedWriter(tmpFile.toPath(), StandardCharsets.UTF_8)) {
             writer.write('\uFEFF');
             int first = srcReader.read();
@@ -514,6 +521,7 @@ public class PowerShell implements AutoCloseable {
         } catch (IOException | RuntimeException ex) {
             try {
                 Files.deleteIfExists(tmpFile.toPath());
+                temporaryScripts.remove(tmpFile);
             } catch (IOException cleanupError) {
                 ex.addSuppressed(cleanupError);
             }

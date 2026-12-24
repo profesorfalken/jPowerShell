@@ -508,6 +508,18 @@ public class PowerShellIntegrationTest {
     }
 
     @Test
+    public void testNestedExitTerminatesInsteadOfReturningFailure() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "try { exit $(exit 7) } catch { Write-Output 'caught' }");
+
+            Assert.assertTrue(response.isError());
+            Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+            assertSessionBroken(powerShell);
+        }
+    }
+
+    @Test
     public void testExitMarkerTextHasNoSpecialMeaning() {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand("throw '__JPOWERSHELL_EXIT__'");

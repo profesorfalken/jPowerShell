@@ -78,7 +78,10 @@ jobs:
       - name: Clean reports before pwsh pass
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Remove-Item -Recurse -Force target/surefire-reports -ErrorAction SilentlyContinue
+        run: |
+          if (Test-Path target/surefire-reports) {
+            Remove-Item -Recurse -Force target/surefire-reports -ErrorAction Stop
+          }
 
       - name: Test with pwsh on Windows
         id: pwsh-tests
