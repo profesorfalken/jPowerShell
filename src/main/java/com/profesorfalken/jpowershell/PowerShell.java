@@ -17,8 +17,6 @@ package com.profesorfalken.jpowershell;
 
 import java.io.*;
 import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.Date;
 import java.util.Map;
 import java.util.UUID;
@@ -150,15 +148,17 @@ public class PowerShell implements AutoCloseable {
     // Initializes PowerShell console in which we will enter the commands
     private PowerShell initialize(String powerShellExecutablePath) throws PowerShellNotAvailableException {
         String codePage = PowerShellCodepage.getIdentifierByCodePageName(Charset.defaultCharset().name());
+        String encodedLoop = PowerShellDriver.encodedLoop();
         ProcessBuilder pb;
 
-        //Start powershell executable in process
+        // The encoded loop owns command formatting and reads requests until stdin closes.
         if (OSDetector.isWindows()) {
             pb = new ProcessBuilder("cmd.exe", "/c", "chcp", codePage, ">", "NUL", "&", powerShellExecutablePath,
-                    "-ExecutionPolicy", "Bypass", "-NoExit", "-NoProfile", "-Command", "-");
+                    "-ExecutionPolicy", "Bypass", "-NoLogo", "-NonInteractive", "-NoProfile",
+                    "-EncodedCommand", encodedLoop);
         } else {
-            pb = new ProcessBuilder(powerShellExecutablePath, "-nologo", "-noexit", "-noninteractive",
-                    "-noprofile", "-Command", "-");
+            pb = new ProcessBuilder(powerShellExecutablePath, "-NoLogo", "-NonInteractive", "-NoProfile",
+                    "-EncodedCommand", encodedLoop);
         }
 
         //Merge standard and error streams
@@ -237,7 +237,7 @@ public class PowerShell implements AutoCloseable {
 
         // Writing in another thread keeps the timeout effective even when a large
         // command blocks because the operating system pipe is full.
-        String commandToWrite = createDriverCommand(command, id, marker);
+        String commandToWrite = PowerShellDriver.request(id, command);
         Future<?> writerResult = threadpool.submit(() -> {
             try {
                 commandWriter.write(commandToWrite);
@@ -284,38 +284,6 @@ public class PowerShell implements AutoCloseable {
         }
         this.lastCommandStatus = response.getCommandStatus();
         return response;
-    }
-
-    /**
-     * Builds one self-contained PowerShell line. The inner finally captures $? before
-     * Out-Default formats the output inside the driver, so no formatted output can arrive
-     * after the trailer. Dot-sourcing still preserves the interactive session state.
-     */
-    private static String createDriverCommand(String command, String id, String marker) {
-        String statusName = "__jpwsStatus" + id;
-        String commandName = "__jpwsCommand" + id;
-        String capturedName = "__jpwsCaptured" + id;
-        String statusVariable = "$" + statusName;
-        String commandVariable = "$" + commandName;
-        String capturedVariable = "$" + capturedName;
-        String wrappedCommand = "try {\n" + command + "\n} finally {\n"
-                + capturedVariable + " = $?\n}";
-        String encoded = Base64.getEncoder().encodeToString(
-                wrappedCommand.getBytes(StandardCharsets.UTF_8));
-
-        return statusVariable + " = 'UNKNOWN'; " + capturedVariable + " = 'UNKNOWN'; try { "
-                + commandVariable + " = [System.Management.Automation.ScriptBlock]::Create("
-                + "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('"
-                + encoded + "'))); . " + commandVariable
-                + " | Microsoft.PowerShell.Core\\Out-Default; "
-                + statusVariable + " = " + capturedVariable + "; "
-                + "} catch { [System.Console]::Error.WriteLine($_.ToString()); "
-                + statusVariable + " = $false } finally { "
-                + "[System.Console]::Out.WriteLine(); "
-                + "[System.Console]::Out.WriteLine('" + marker + ":' + " + statusVariable + "); "
-                + "$ExecutionContext.SessionState.PSVariable.Remove('" + statusName + "'); "
-                + "$ExecutionContext.SessionState.PSVariable.Remove('" + capturedName + "'); "
-                + "$ExecutionContext.SessionState.PSVariable.Remove('" + commandName + "') }";
     }
 
     /**
@@ -514,13 +482,9 @@ public class PowerShell implements AutoCloseable {
 
         try {
             if (p != null && p.isAlive() && !this.broken && commandWriter != null) {
-                commandWriter.write("exit");
-                commandWriter.newLine();
-                commandWriter.flush();
+                // Closing stdin ends the driver loop without another command round trip.
+                commandWriter.close();
                 if (!p.waitFor(2, TimeUnit.SECONDS)) {
-                    // A process that does not answer to "exit" is killed directly: the old
-                    // implementation shelled out to taskkill.exe, which does not exist
-                    // outside Windows
                     logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.pid);
                     p.destroyForcibly();
                 }

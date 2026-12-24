@@ -327,14 +327,27 @@ public class PowerShellLinuxTest {
     }
 
     @Test
+    public void testUsingAndParamKeepTheirPowerShellSemantics() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "using namespace System.IO; [System.IO.Path]::GetRandomFileName()");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertFalse(response.getCommandOutput().trim().isEmpty());
+
+            response = powerShell.executeCommand("param($x) Write-Output $x");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+        }
+    }
+
+    @Test
     public void testDriverVariablesDoNotAccumulate() {
         try (PowerShell powerShell = openSession()) {
             for (int i = 0; i < 5; i++) {
                 PowerShellResponse response = powerShell.executeCommand(
-                        "(Get-Variable -Name '__jpwsStatus*','__jpwsCommand*','__jpwsCaptured*' | Measure-Object).Count");
+                        "(Get-Variable -Name '__jpwsRequest','__jpwsSeparator','__jpwsId','__jpwsText','__jpwsStatus','__jpwsCommand' | Measure-Object).Count");
 
                 Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
-                Assert.assertEquals("3" + System.lineSeparator(), response.getCommandOutput());
+                Assert.assertEquals("6" + System.lineSeparator(), response.getCommandOutput());
             }
         }
     }
@@ -344,12 +357,17 @@ public class PowerShellLinuxTest {
         try (PowerShell powerShell = openSession()) {
             PowerShellResponse response = powerShell.executeCommand(
                     "function Write-Output { throw 'hijacked output' }; "
-                            + "function Remove-Variable { throw 'hijacked remove' }");
+                            + "function Remove-Variable { throw 'hijacked remove' }; "
+                            + "function Out-Default { throw 'hijacked default' }");
             Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
 
             response = powerShell.executeCommand("[System.Console]::Out.WriteLine('safe')");
             Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
             Assert.assertEquals("safe" + System.lineSeparator(), response.getCommandOutput());
+
+            response = powerShell.executeCommand("[System.Console]::Out.WriteLine('third')");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("third" + System.lineSeparator(), response.getCommandOutput());
         }
     }
 
