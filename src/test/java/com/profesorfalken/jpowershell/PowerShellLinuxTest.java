@@ -379,10 +379,30 @@ public class PowerShellLinuxTest {
     }
 
     @Test
-    public void testBreakFailsClosedAndInvalidatesSession() {
+    public void testBreakAndContinueInsideLoopsKeepTheirSemantics() {
         try (PowerShell powerShell = openSession()) {
-            PowerShellResponse response = powerShell.executeCommand("$__jpwsStatus = $true; break");
+            PowerShellResponse response = powerShell.executeCommand(
+                    "for ($i = 0; $i -lt 3; $i++) { if ($i -eq 1) { continue }; Write-Output $i }");
+            String newLine = System.lineSeparator();
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("0" + newLine + "2" + newLine, response.getCommandOutput());
 
+            response = powerShell.executeCommand(
+                    "1..3 | ForEach-Object { if ($_ -eq 2) { break }; Write-Output $_ }");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("1" + newLine, response.getCommandOutput());
+        }
+    }
+
+    @Test
+    public void testExitOnlyFailsWhenItsBranchIsExecuted() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "function f { exit 7 }; if ($false) { exit 7 }; Write-Output 'safe'");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertEquals("safe" + System.lineSeparator(), response.getCommandOutput());
+
+            response = powerShell.executeCommand("f");
             Assert.assertTrue(response.isError());
             Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
             assertSessionBroken(powerShell);

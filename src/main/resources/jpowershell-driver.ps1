@@ -23,16 +23,20 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
                 [System.Console]::Out.WriteLine($__jpwsError.Message)
             }
             $__jpwsStatus = $false
-        } elseif ($null -ne $__jpwsAst.Find({
-            param($__jpwsNode)
-            $__jpwsNode -is [System.Management.Automation.Language.ExitStatementAst] -or
-            $__jpwsNode -is [System.Management.Automation.Language.BreakStatementAst] -or
-            $__jpwsNode -is [System.Management.Automation.Language.ContinueStatementAst]
-        }, $true)) {
-            # The SDK does not expose a reliable runtime state for these statements.
-            # Fail closed instead of risking a false success.
-            $__jpwsStatus = 'UNKNOWN'
         } else {
+            # Replace exit statements from the end so AST offsets remain valid. Only an
+            # executed branch throws; function definitions and valid loops are unaffected.
+            $__jpwsExits = @($__jpwsAst.FindAll({
+                param($__jpwsNode)
+                $__jpwsNode -is [System.Management.Automation.Language.ExitStatementAst]
+            }, $true))
+            for ($__jpwsIndex = $__jpwsExits.Count - 1; $__jpwsIndex -ge 0; $__jpwsIndex--) {
+                $__jpwsStart = $__jpwsExits[$__jpwsIndex].Extent.StartOffset
+                $__jpwsLength = $__jpwsExits[$__jpwsIndex].Extent.EndOffset - $__jpwsStart
+                $__jpwsText = $__jpwsText.Remove($__jpwsStart, $__jpwsLength).Insert(
+                    $__jpwsStart, "throw '__JPOWERSHELL_EXIT__'")
+            }
+
             $__jpwsPs = [System.Management.Automation.PowerShell]::Create()
             $__jpwsPs.Runspace = $__jpwsRunspace
             [void]$__jpwsPs.AddScript($__jpwsText)
@@ -60,8 +64,12 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
             }
         }
     } catch {
-        [System.Console]::Out.WriteLine($_.ToString())
-        $__jpwsStatus = $false
+        if ($_.ToString().Contains('__JPOWERSHELL_EXIT__')) {
+            $__jpwsStatus = 'UNKNOWN'
+        } else {
+            [System.Console]::Out.WriteLine($_.ToString())
+            $__jpwsStatus = $false
+        }
     } finally {
         if ($__jpwsRunspace.RunspaceAvailability -ne 'Available') {
             $__jpwsStatus = 'UNKNOWN'
