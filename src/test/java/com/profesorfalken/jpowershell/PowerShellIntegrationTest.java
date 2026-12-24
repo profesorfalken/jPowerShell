@@ -814,4 +814,43 @@ public class PowerShellIntegrationTest {
             Assert.assertTrue(expected.getMessage().contains("no longer usable"));
         }
     }
+
+    /**
+     * A terminating error used to drop the objects produced before it: Invoke() throws
+     * without returning them, so only the wrapper message came back.
+     */
+    @Test
+    public void testTerminatingErrorKeepsTheOutputProducedBefore() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "Write-Output 'before'; throw 'boom'");
+
+            Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+            Assert.assertTrue("The output written before the error is lost: "
+                            + response.getCommandOutput(),
+                    response.getCommandOutput().contains("before"));
+            Assert.assertTrue("The error message is missing: " + response.getCommandOutput(),
+                    response.getCommandOutput().contains("boom"));
+        }
+    }
+
+    /**
+     * Console.Out is global and mutable. A command that replaces it used to make the
+     * trailer disappear, so a finished command ended as a timeout.
+     */
+    @Test
+    public void testProtocolSurvivesConsoleOutReplacement() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "[Console]::SetOut([System.IO.TextWriter]::Null); Write-Output 'still here'");
+
+            Assert.assertFalse("The trailer was lost", response.isTimeout());
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertTrue(response.getCommandOutput().contains("still here"));
+
+            PowerShellResponse next = powerShell.executeCommand("Write-Output 'next'");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, next.getCommandStatus());
+            Assert.assertTrue(next.getCommandOutput().contains("next"));
+        }
+    }
 }

@@ -388,10 +388,13 @@ public class PowerShell implements AutoCloseable {
     /**
      * Allows to chain command executions providing a more fluent API.<p>
      * <p>
-     * This method allows also to optionally handle the response in a closure
+     * This method allows also to optionally handle the response in a closure.
+     * <p>
+     * Only the first handler is used, and its exceptions are logged instead of
+     * propagating; this keeps the behaviour of 3.3.1.
      *
-     * @param command  the command to execute
-     * @param response optionally, the response can be handled in a closure
+     * @param command   the command to execute
+     * @param response  optionally, the response can be handled in a closure
      * @return The {@link PowerShell} instance
      */
     public PowerShell executeCommandAndChain(String command, PowerShellResponseHandler... response) {
@@ -553,6 +556,7 @@ public class PowerShell implements AutoCloseable {
                 return;
             }
             this.closed = true;
+            this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
 
             try {
                 if (process != null && process.isAlive() && !this.broken && commandWriter != null) {
@@ -608,6 +612,7 @@ public class PowerShell implements AutoCloseable {
                     + " Close it and open a new session to keep working.");
         }
         this.broken = true;
+        this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
         terminateProcess();
         if (this.executor != null) {
             this.executor.shutdownNow();

@@ -13,7 +13,7 @@ This is a major release because it changes public response and execution semanti
 
 Compatibility clarifications:
 
-- `PowerShellNotAvailableException` was already an unchecked `RuntimeException` in 3.3.1. Only its Javadoc was corrected; it did not change from checked to unchecked.
+- `PowerShellNotAvailableException` was already an unchecked `RuntimeException` in 3.3.1. Its Javadoc was corrected and a `serialVersionUID` was added; its hierarchy did not change.
 - `executeCommandAndChain` retains the original 3.3.1 behavior: only the first callback is used and callback exceptions are logged.
 
 ### Added
@@ -22,7 +22,7 @@ Compatibility clarifications:
 - `executeSingleCommand(command, executable)` for one-shot commands with a custom executable.
 - Immutable, atomically validated session settings, preventing partially applied configurations.
 - A packaged PowerShell driver with a dedicated user runspace, isolated protocol variables and captured streams.
-- Cross-platform functional tests, lifecycle tests, JaCoCo checks and CI for JDK 8/11/17/21 on Ubuntu, Windows and macOS, plus pwsh on Windows.
+- Cross-platform functional tests, lifecycle tests, JaCoCo checks and CI for JDK 8/11/17/21 on Ubuntu, Windows and macOS (Zulu for JDK 8 on macOS arm64, where Temurin does not publish it), plus pwsh on Windows.
 - Documentation and a regression test for the unsupported interactive console input channel.
 
 ### Fixed
@@ -38,6 +38,9 @@ Compatibility clarifications:
 - Configuration defaults and documentation agree; invalid values no longer apply partial settings.
 - Darwin is recognized as macOS rather than Windows, which is required for the documented macOS support.
 - Initialization, timeout and close clean up processes, streams, executors and temporary files. Windows forced cleanup targets the PowerShell process tree on a best-effort basis.
+- A terminating error keeps the output produced before it. `Invoke()` used to throw without returning the collected objects, so `Write-Output 'before'; throw 'boom'` lost `before`.
+- The driver writes its response with its own writer. A command calling `[Console]::SetOut` or changing `OutputEncoding` used to make the trailer disappear and turn a finished command into a timeout.
+- `isLastCommandInError()` reports `UNKNOWN` after the session is invalidated or closed instead of keeping the previous `SUCCESS`.
 
 ### Behavior changes and documented limits
 
@@ -52,16 +55,13 @@ Compatibility clarifications:
 - A missing script normally returns `FAILURE` while keeping the session usable.
 - `isLastCommandInError()` is deprecated and fails closed for `UNKNOWN`; use `getCommandStatus()` instead.
 - `close()` can cancel an ongoing command without leaking `RejectedExecutionException` or `CancellationException`, and retries temporary-file deletion on later calls. Temporary scripts are registered immediately after creation, including partial scripts. It cannot interrupt an arbitrary user-supplied `BufferedReader`.
-- Windows process-tree cleanup with `taskkill /T /F` is best effort and can be incomplete if the PID is unavailable, the command fails or cleanup is interrupted again. Java 8 cannot guarantee termination of detached child processes on Unix.
+- Windows process-tree cleanup with `taskkill /T /F` is best effort and can be incomplete if the PID is unavailable, the command fails or cleanup is interrupted again. Java 8 cannot guarantee termination of detached child processes on Unix: on timeout and `close()`, only the PowerShell process itself is guaranteed to be terminated.
+- `maxWait` also bounds the initial `$PID` handshake, so a very small value can make `openSession` fail with a timeout.
+- Only the first handler passed to `executeCommandAndChain` is used, and its exceptions are logged rather than propagated.
 
 ### Validation performed locally
 
-- `mvn clean verify`: 79 tests, 0 failures, 0 errors, 0 skipped.
-- JaCoCo: 83.49% line coverage (526/630) and 70.31% branch coverage (180/256).
+- `mvn clean verify`: 81 tests, 0 failures, 0 errors, 0 skipped.
+- JaCoCo: 83.54% line coverage (528/632) and 70.31% branch coverage (180/256).
 - The automated real-`pwsh` suite includes 1 MB commands/output, concurrent calls, caller interruption, unsupported console input, and direct, nested, function and external-script `exit` semantics.
 
-### Additional manual checks (not automated in this repository)
-
-- Startup interruption was checked on Linux with a temporary harness that verified process termination, interrupt preservation and temporary-file cleanup. The harness and its log are not included in the repository.
-- UTF-8 output was also verified manually with JVMs forced to `US-ASCII` and `UTF-16`; those temporary harnesses are not included in the repository.
-- Windows and macOS jobs are defined in CI, but were not executed in the local Linux environment.

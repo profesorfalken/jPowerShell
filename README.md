@@ -194,7 +194,7 @@ Version 4.0.0 uses a dedicated PowerShell runspace for user commands, isolated f
 The following behavior is intentional and important for compatibility:
 
 - Objects are formatted with `Out-String` in the driver runspace. Formatting can differ from an interactive console or from custom format settings in the user runspace.
-- `Invoke()` buffers output until the command completes. The API does not expose incremental streaming, and memory usage grows with the output size. Java still enforces `maxWait` and terminates the process on timeout.
+- `Invoke()` buffers output until the command completes. The API does not expose incremental streaming, and memory usage grows with the output size. Java still enforces `maxWait` and terminates the PowerShell process on timeout (on Windows its process tree, best effort; child processes started on Unix may survive).
 - Normal output is rendered first, followed by Error, Warning, Verbose, Debug and Information records. Their original interleaving is not preserved. Progress records are not rendered.
 - `FAILURE` is based on `HadErrors`, so any captured error can fail a command even if a later statement succeeds.
 - Line breaks belonging to command output, including trailing blank lines, are preserved. Only the protocol separator is removed.
