@@ -21,7 +21,7 @@ $__jpwsRunspace.Open()
 # The protocol owns its writer. Console.Out is global and mutable: a command that calls
 # [Console]::SetOut or changes OutputEncoding used to make the trailer disappear and turn
 # a finished command into a timeout.
-$__jpwsStdout = New-Object System.IO.StreamWriter(
+$__jpwsStdout = [System.IO.StreamWriter]::new(
     [System.Console]::OpenStandardOutput(), [System.Console]::OutputEncoding)
 $__jpwsStdout.NewLine = [System.Console]::Out.NewLine
 $__jpwsStdout.AutoFlush = $true
@@ -51,11 +51,30 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
             [void]$__jpwsPs.AddScript($__jpwsText)
 
             # Invoke() drops the objects collected so far when the script throws a
-            # terminating error; the overload that fills a list keeps them
+            # terminating error; the overload that fills a list keeps them. The generic
+            # syntax Invoke[object](...) only exists in PowerShell 7, so on 5.1 the method
+            # is resolved by reflection.
             $__jpwsCollected = New-Object 'System.Collections.Generic.List[object]'
             $__jpwsInvokeError = $null
             try {
-                [void]$__jpwsPs.Invoke[object]($null, $__jpwsCollected)
+                $__jpwsInvoke = $null
+                foreach ($__jpwsMethod in $__jpwsPs.GetType().GetMethods()) {
+                    if ($__jpwsMethod.Name -eq 'Invoke' -and $__jpwsMethod.IsGenericMethodDefinition) {
+                        $__jpwsParameters = $__jpwsMethod.GetParameters()
+                        if ($__jpwsParameters.Length -eq 2 -and $__jpwsParameters[1].ParameterType.Name -eq 'IList`1') {
+                            $__jpwsInvoke = $__jpwsMethod
+                            break
+                        }
+                    }
+                }
+                if ($null -ne $__jpwsInvoke) {
+                    $__jpwsInvokeArgs = New-Object 'object[]' 2
+                    $__jpwsInvokeArgs[0] = $null
+                    $__jpwsInvokeArgs[1] = $__jpwsCollected.PSObject.BaseObject
+                    [void]$__jpwsInvoke.MakeGenericMethod([object]).Invoke($__jpwsPs, $__jpwsInvokeArgs)
+                } else {
+                    [void]$__jpwsPs.Invoke()
+                }
             } catch {
                 $__jpwsInvokeError = $_
             }
