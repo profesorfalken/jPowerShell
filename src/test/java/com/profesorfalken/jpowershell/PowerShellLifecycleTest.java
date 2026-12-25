@@ -14,7 +14,6 @@
 package com.profesorfalken.jpowershell;
 
 import org.junit.Assert;
-import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -268,12 +267,13 @@ public class PowerShellLifecycleTest {
      */
     @Test
     public void startupFailureIncludesTheProcessOutput() throws Exception {
-        Assume.assumeFalse("The fake executable is a shell script", OSDetector.isWindows());
-
-        File script = File.createTempFile("jpowershell-fail", ".sh");
+        boolean windows = OSDetector.isWindows();
+        File script = File.createTempFile("jpowershell-fail", windows ? ".cmd" : ".sh");
         try {
-            Files.write(script.toPath(),
-                    "#!/bin/sh\necho boom\nexit 1\n".getBytes(StandardCharsets.UTF_8));
+            String content = windows
+                    ? "@echo off\r\necho boom\r\nexit /b 1\r\n"
+                    : "#!/bin/sh\necho boom\nexit 1\n";
+            Files.write(script.toPath(), content.getBytes(StandardCharsets.UTF_8));
             Assert.assertTrue(script.setExecutable(true));
 
             try {

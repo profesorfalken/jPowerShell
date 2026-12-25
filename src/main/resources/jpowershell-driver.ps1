@@ -21,8 +21,15 @@ $__jpwsRunspace.Open()
 # The protocol owns its writer. Console.Out is global and mutable: a command that calls
 # [Console]::SetOut or changes OutputEncoding used to make the trailer disappear and turn
 # a finished command into a timeout.
+# Console.OutputEncoding on code page 65001 carries a BOM, and a new StreamWriter writes
+# it at the start of the stream: the first response then begins with U+FEFF and the
+# process ID could not be parsed
+$__jpwsEncoding = [System.Console]::OutputEncoding
+if ($__jpwsEncoding.CodePage -eq 65001) {
+    $__jpwsEncoding = New-Object System.Text.UTF8Encoding($false)
+}
 $__jpwsStdout = [System.IO.StreamWriter]::new(
-    [System.Console]::OpenStandardOutput(), [System.Console]::OutputEncoding)
+    [System.Console]::OpenStandardOutput(), $__jpwsEncoding)
 $__jpwsStdout.NewLine = [System.Console]::Out.NewLine
 $__jpwsStdout.AutoFlush = $true
 
