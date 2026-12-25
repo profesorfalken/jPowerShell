@@ -733,7 +733,13 @@ public class PowerShell implements AutoCloseable {
                 logger.log(Level.FINE, "Invalid PowerShell PID: " + commandOutput, ex);
             }
         }
-        return -1;
+        throw new PowerShellNotAvailableException("Cannot determine the PowerShell process ID: status="
+                + response.getCommandStatus() + ", error=" + response.isError()
+                + ", output=" + abbreviate(commandOutput));
+    }
+
+    private static String abbreviate(String text) {
+        return text.length() <= 400 ? text : text.substring(0, 400) + "...";
     }
 
 }

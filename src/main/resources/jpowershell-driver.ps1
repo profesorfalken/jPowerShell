@@ -73,7 +73,10 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
                     $__jpwsInvokeArgs[1] = $__jpwsCollected.PSObject.BaseObject
                     [void]$__jpwsInvoke.MakeGenericMethod([object]).Invoke($__jpwsPs, $__jpwsInvokeArgs)
                 } else {
-                    [void]$__jpwsPs.Invoke()
+                    $__jpwsFallback = $__jpwsPs.Invoke()
+                    foreach ($__jpwsItem in $__jpwsFallback) {
+                        [void]$__jpwsCollected.Add($__jpwsItem)
+                    }
                 }
             } catch {
                 $__jpwsInvokeError = $_
