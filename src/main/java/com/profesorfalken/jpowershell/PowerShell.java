@@ -212,8 +212,11 @@ public class PowerShell implements AutoCloseable {
             this.process = pb.start();
 
             if (process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                // Without the output, "Process exited with code 1" hides the reason: a
+                // parse error in the driver, a missing executable or a policy problem
                 throw new PowerShellNotAvailableException(
-                        "Cannot execute PowerShell. Process exited with code " + process.exitValue());
+                        "Cannot execute PowerShell. Process exited with code " + process.exitValue()
+                                + readProcessOutput(process, charset));
             }
 
             this.commandWriter = new BufferedWriter(new OutputStreamWriter(
@@ -683,6 +686,26 @@ public class PowerShell implements AutoCloseable {
             }
         }
         return interrupted;
+    }
+
+    private static String readProcessOutput(Process process, Charset charset) {
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), charset))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (output.length() > 0) {
+                    output.append(' ');
+                }
+                output.append(line);
+                if (output.length() > 4000) {
+                    break;
+                }
+            }
+        } catch (IOException ex) {
+            return "";
+        }
+        return output.length() == 0 ? "" : ": " + output.toString().trim();
     }
 
     private void checkSessionState() {

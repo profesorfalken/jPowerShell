@@ -14,6 +14,7 @@
 package com.profesorfalken.jpowershell;
 
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -260,5 +261,31 @@ public class PowerShellLifecycleTest {
             names.add(file.getName());
         }
         return names;
+    }
+
+    /**
+     * "Process exited with code 1" said nothing about why the console could not start.
+     */
+    @Test
+    public void startupFailureIncludesTheProcessOutput() throws Exception {
+        Assume.assumeFalse("The fake executable is a shell script", OSDetector.isWindows());
+
+        File script = File.createTempFile("jpowershell-fail", ".sh");
+        try {
+            Files.write(script.toPath(),
+                    "#!/bin/sh\necho boom\nexit 1\n".getBytes(StandardCharsets.UTF_8));
+            Assert.assertTrue(script.setExecutable(true));
+
+            try {
+                PowerShell.openSession(script.getAbsolutePath());
+                Assert.fail("The session should not start");
+            } catch (PowerShellNotAvailableException expected) {
+                Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("exited with code 1"));
+                Assert.assertTrue("The output of the process is missing: " + expected.getMessage(),
+                        expected.getMessage().contains("boom"));
+            }
+        } finally {
+            Assert.assertTrue("Cannot delete the fake executable", script.delete());
+        }
     }
 }
