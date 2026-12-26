@@ -15,21 +15,6 @@ A small Java API for executing PowerShell commands and scripts. It supports one-
   - Windows: `powershell.exe` (Windows PowerShell 5.1) by default; `pwsh` can be selected explicitly.
   - Linux and macOS: `pwsh` by default.
 
-## Upgrading from 3.3.1
-
-Version 4.0.0 is a major release because it changes response and execution semantics:
-
-- `PowerShellResponse` adds `getCommandStatus()` (`SUCCESS`, `FAILURE`, `UNKNOWN`). `isError()` still means an incomplete or unreliable response; it is now also true when the process dies, and `getCommandStatus()` tells a command failure from a transport problem. `isLastCommandInError()` is deprecated and reports true for `UNKNOWN`.
-- Invalid configuration values throw `IllegalArgumentException` instead of being logged and partially applied.
-- A missing script normally returns `FAILURE` while keeping the session usable, instead of the previous local error response.
-- Hosting, formatting, buffering, stream ordering and `exit` follow the dedicated runspace semantics described below.
-
-Other changes a 3.3.1 user can notice:
-
-- `executeCommand(null)` throws `IllegalArgumentException` (3.3.1 sent the text `null` to PowerShell) and `executeScript(null)` returns an `UNKNOWN` response (3.3.1 threw `NullPointerException`).
-- A native command that writes to stderr and exits with 0 now yields `FAILURE`; 3.3.1 reported no error.
-- The text of an error in the output keeps the PowerShell message; the `At line:...` position prefix is no longer included.
-
 ## Installation
 
 ```xml
@@ -216,6 +201,21 @@ Pass input through command parameters, script arguments, files or environment va
 On Windows, forced cleanup attempts `taskkill.exe /T /F` for the PowerShell process tree, even if the `cmd.exe` wrapper has exited, and then terminates the wrapper. This is best effort: if the PID is unavailable, `taskkill` fails or cleanup is interrupted again, child processes can survive. Java 8 has no portable process-tree API on Unix; only the direct process is guaranteed to be terminated there, so detached child processes can survive.
 
 Windows sessions currently start with `-ExecutionPolicy Bypass` for compatibility. Execute only trusted commands and scripts.
+
+## Upgrading from 3.3.1
+
+Version 4.0.0 is a major release because it changes response and execution semantics:
+
+- `PowerShellResponse` adds `getCommandStatus()` (`SUCCESS`, `FAILURE`, `UNKNOWN`). `isError()` still means an incomplete or unreliable response; it is now also true when the process dies, and `getCommandStatus()` tells a command failure from a transport problem. `isLastCommandInError()` is deprecated and reports true for `UNKNOWN`.
+- Invalid configuration values throw `IllegalArgumentException` instead of being logged and partially applied.
+- A missing script normally returns `FAILURE` while keeping the session usable, instead of the previous local error response.
+- Hosting, formatting, buffering, stream ordering and `exit` follow the dedicated runspace semantics described below.
+
+Other changes a 3.3.1 user can notice:
+
+- `executeCommand(null)` throws `IllegalArgumentException` (3.3.1 sent the text `null` to PowerShell) and `executeScript(null)` returns an `UNKNOWN` response (3.3.1 threw `NullPointerException`).
+- A native command that writes to stderr and exits with 0 now yields `FAILURE`; 3.3.1 reported no error.
+- The text of an error in the output keeps the PowerShell message; the `At line:...` position prefix is no longer included.
 
 ## Contributing
 
