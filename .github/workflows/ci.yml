@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, 'release/**']
   pull_request:
-    branches: [master]
+    branches: [master, 'release/**']
 
 jobs:
   test:
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        java: [11, 17, 21]
+        java: [8, 11, 17, 21]
 
     steps:
       - uses: actions/checkout@v4
@@ -26,23 +26,82 @@ jobs:
           java-version: ${{ matrix.java }}
           cache: maven
 
-      # Ubuntu runners ship PowerShell 7; on Windows the tests use powershell.exe
-      - name: Check PowerShell (Linux/macOS)
+      - name: Check PowerShell (Linux)
         if: runner.os != 'Windows'
-        run: pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+        run: pwsh -NoProfile -Command "\$PSVersionTable.PSVersion.ToString()"
 
-      - name: Check PowerShell (Windows)
+      - name: Check Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: "$PSVersionTable.PSVersion.ToString()"
+
+      - name: Check pwsh on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: '$PSVersionTable.PSVersion.ToString()'
+        run: "$PSVersionTable.PSVersion.ToString()"
 
-      - name: Build and test
+      - name: Build, test and check coverage
         run: mvn -B -ntp verify
 
-      - name: Upload test reports
+      - name: Check default test results
+        if: always()
+        shell: pwsh
+        run: |
+          $reports = @(Get-ChildItem target/surefire-reports/TEST-*.xml -ErrorAction SilentlyContinue)
+          if ($reports.Count -eq 0) { throw 'No Surefire reports were produced' }
+          foreach ($report in $reports) {
+            [xml]$xml = Get-Content $report.FullName
+            $suite = $xml.testsuite
+            if ([int]$suite.skipped -ne 0) { throw "$($report.Name) contains skipped tests" }
+            if ([int]$suite.failures -ne 0 -or [int]$suite.errors -ne 0) {
+              throw "$($report.Name) contains failures or errors"
+            }
+          }
+
+      - name: Upload default reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: surefire-${{ matrix.os }}-jdk${{ matrix.java }}
+          name: reports-${{ matrix.os }}-jdk${{ matrix.java }}-default
+          path: |
+            target/surefire-reports/
+            target/site/jacoco/
+          if-no-files-found: error
+
+      - name: Clean reports before pwsh pass
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path target/surefire-reports) {
+            Remove-Item -Recurse -Force target/surefire-reports -ErrorAction Stop
+          }
+
+      - name: Test with pwsh on Windows
+        id: pwsh-tests
+        if: runner.os == 'Windows'
+        env:
+          JPOWERSHELL_EXECUTABLE: pwsh
+        run: mvn -B -ntp surefire:test
+
+      - name: Check pwsh test results on Windows
+        if: always() && runner.os == 'Windows' && steps.pwsh-tests.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $reports = @(Get-ChildItem target/surefire-reports/TEST-*.xml -ErrorAction SilentlyContinue)
+          if ($reports.Count -eq 0) { throw 'No Surefire reports were produced for pwsh' }
+          foreach ($report in $reports) {
+            [xml]$xml = Get-Content $report.FullName
+            $suite = $xml.testsuite
+            if ([int]$suite.skipped -ne 0) { throw "$($report.Name) contains skipped tests" }
+            if ([int]$suite.failures -ne 0 -or [int]$suite.errors -ne 0) {
+              throw "$($report.Name) contains failures or errors"
+            }
+          }
+
+      - name: Upload pwsh reports on Windows
+        if: always() && runner.os == 'Windows' && steps.pwsh-tests.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-windows-latest-jdk${{ matrix.java }}-pwsh
           path: target/surefire-reports/
-          if-no-files-found: ignore
+          if-no-files-found: error

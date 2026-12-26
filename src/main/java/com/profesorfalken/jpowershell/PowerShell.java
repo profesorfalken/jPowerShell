@@ -15,58 +15,74 @@
  */
 package com.profesorfalken.jpowershell;
 
-import java.io.*;
+import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
-import java.util.Date;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * This API allows to open a session into PowerShell console and launch different commands.<br>
- * This class cannot be instantiated directly. Please use instead the method
- * PowerShell.openSession() and call the commands using the returned instance.
- * <p>
- * Once the session is finished it should be closed in order to free resources.
- * For doing that, you can either call manually close() or implement a try with resources as
- * it implements {@link AutoCloseable}.
+ * A reusable PowerShell session created with {@link #openSession()}.
+ * Commands are serialized because the session owns one input/output stream pair.
+ * Always close the session, preferably with try-with-resources, to release the process,
+ * threads and temporary files.
  *
  * @author Javier Garcia Alonso
  */
 public class PowerShell implements AutoCloseable {
 
-    //Declare logger
     private static final Logger logger = Logger.getLogger(PowerShell.class.getName());
 
-    // Process to store PowerShell session
-    private Process p;
-    //PID of the process
-    private long pid = -1;
-    // Writer to send commands
-    private PrintWriter commandWriter;
+    private Process process;
+    private File driverFile;
+    private long processId = -1;
+    // Writer and reader shared by all commands in this session
+    private BufferedWriter commandWriter;
+    private BufferedReader commandReader;
 
     // Threaded session variables
     private volatile boolean closed = false;
     // A session that timed out cannot be trusted: the pending output would be read by the
     // next command
     private volatile boolean broken = false;
-    private ExecutorService threadpool;
+    private final AtomicBoolean terminationStarted = new AtomicBoolean();
+    private final Object closeLock = new Object();
+    private final Set<File> temporaryScripts = ConcurrentHashMap.newKeySet();
+    private ExecutorService executor;
 
     //Default PowerShell executable path
     private static final String DEFAULT_WIN_EXECUTABLE = "powershell.exe";
-    private static final String DEFAULT_LINUX_EXECUTABLE = "powershell";
+    private static final String DEFAULT_UNIX_EXECUTABLE = "pwsh";
 
-    // Config values
-    private int waitPause = 5;
-    private long maxWait = 10000;
-    private File tempFolder = null;
+    // Immutable settings are replaced only after every value has been validated.
+    private volatile PowerShellSettings settings = new PowerShellSettings(5, 10000, null);
 
-    // Result of the last command, reported by PowerShell in the same round trip. It is
-    // written by executeCommand and read by isLastCommandInError(), possibly from another
-    // thread, so it has to be visible
-    private volatile Boolean lastCommandSucceeded = null;
+    // Visible for callers that still use the legacy isLastCommandInError() method.
+    private volatile PowerShellCommandStatus lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
+
+    /** @deprecated The protocol no longer appends markers to temporary scripts. */
+    @Deprecated
     public static final String END_SCRIPT_STRING = "--END-JPOWERSHELL-SCRIPT--";
 
     // Private constructor. Instance using openSession method
@@ -74,35 +90,68 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Allows to override jPowerShell configuration using a map of key/value <br>
-     * Default values are taken from file <i>jpowershell.properties</i>, which can
-     * be replaced just setting it on project classpath
-     * <p>
-     * The values that can be overridden are:
-     * <ul>
-     * <li>waitPause: the pause in ms between each loop pooling for a response.
-     * Default value is 10</li>
-     * <li>maxWait: the maximum wait in ms for the command to execute. Default value
-     * is 10000</li>
-     * </ul>
+     * Replaces the session settings after validating all values. Unspecified keys use
+     * {@code jpowershell.properties} or the built-in defaults. Invalid values leave the
+     * previous settings untouched.
      *
-     * @param config map with the configuration in key/value format
+     * @param config map with waitPause (ms, &gt; 0), maxWait (ms, &gt; 0) and tempFolder
      * @return instance to chain
+     * @throws IllegalArgumentException if a value is invalid
      */
-    public PowerShell configuration(Map<String, String> config) {
-        try {
-            this.waitPause = Integer
-                    .valueOf((config != null && config.get("waitPause") != null) ? config.get("waitPause")
-                            : PowerShellConfig.getConfig().getProperty("waitPause"));
-            this.maxWait = Long.valueOf((config != null && config.get("maxWait") != null) ? config.get("maxWait")
-                    : PowerShellConfig.getConfig().getProperty("maxWait"));
-            this.tempFolder = (config != null && config.get("tempFolder") != null) ? getTempFolder(config.get("tempFolder"))
-                    : getTempFolder(PowerShellConfig.getConfig().getProperty("tempFolder"));
-        } catch (NumberFormatException nfe) {
-            logger.log(Level.SEVERE,
-                    "Could not read configuration. Using default values.", nfe);
-        }
+    public synchronized PowerShell configuration(Map<String, String> config) {
+        int newWaitPause = positiveInt(setting(config, "waitPause"), "waitPause");
+        long newMaxWait = positiveLong(setting(config, "maxWait"), "maxWait");
+        File newTempFolder = tempFolder(setting(config, "tempFolder"));
+        this.settings = new PowerShellSettings(newWaitPause, newMaxWait, newTempFolder);
         return this;
+    }
+
+    PowerShellSettings currentSettings() {
+        return settings;
+    }
+
+    static Charset consoleCharset(boolean windows) {
+        return windows ? Charset.defaultCharset() : StandardCharsets.UTF_8;
+    }
+
+    private static String setting(Map<String, String> config, String key) {
+        String value = config != null ? config.get(key) : null;
+        return value != null ? value : PowerShellConfig.getProperty(key);
+    }
+
+    private static int positiveInt(String text, String key) {
+        try {
+            int value = Integer.parseInt(text);
+            if (value <= 0) {
+                throw new IllegalArgumentException(key + " must be greater than zero: " + text);
+            }
+            return value;
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(key + " must be a positive integer: " + text, ex);
+        }
+    }
+
+    private static long positiveLong(String text, String key) {
+        try {
+            long value = Long.parseLong(text);
+            if (value <= 0) {
+                throw new IllegalArgumentException(key + " must be greater than zero: " + text);
+            }
+            return value;
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(key + " must be a positive integer: " + text, ex);
+        }
+    }
+
+    private static File tempFolder(String path) {
+        if (path == null || path.trim().isEmpty()) {
+            return null;
+        }
+        File folder = new File(path);
+        if (!folder.isDirectory() || !folder.canWrite()) {
+            throw new IllegalArgumentException("tempFolder must be an existing writable directory: " + path);
+        }
+        return folder;
     }
 
     /**
@@ -133,165 +182,228 @@ public class PowerShell implements AutoCloseable {
         // Start with default configuration
         powerShell.configuration(null);
 
-        String powerShellExecutablePath = customPowerShellExecutablePath == null ? (OSDetector.isWindows() ? DEFAULT_WIN_EXECUTABLE : DEFAULT_LINUX_EXECUTABLE) : customPowerShellExecutablePath;
+        if (customPowerShellExecutablePath != null && customPowerShellExecutablePath.trim().isEmpty()) {
+            throw new IllegalArgumentException("PowerShell executable path cannot be blank");
+        }
+        String powerShellExecutablePath = customPowerShellExecutablePath == null
+                ? (OSDetector.isWindows() ? DEFAULT_WIN_EXECUTABLE : DEFAULT_UNIX_EXECUTABLE)
+                : customPowerShellExecutablePath;
 
-        return powerShell.initalize(powerShellExecutablePath);
+        return powerShell.initialize(powerShellExecutablePath);
     }
 
     // Initializes PowerShell console in which we will enter the commands
-    private PowerShell initalize(String powerShellExecutablePath) throws PowerShellNotAvailableException {
-        String codePage = PowerShellCodepage.getIdentifierByCodePageName(Charset.defaultCharset().name());
-        ProcessBuilder pb;
-
-        //Start powershell executable in process
-        if (OSDetector.isWindows()) {
-            pb = new ProcessBuilder("cmd.exe", "/c", "chcp", codePage, ">", "NUL", "&", powerShellExecutablePath,
-                    "-ExecutionPolicy", "Bypass", "-NoExit", "-NoProfile", "-Command", "-");
-        } else {
-            pb = new ProcessBuilder(powerShellExecutablePath, "-nologo", "-noexit", "-noninteractive",
-                    "-noprofile", "-Command", "-");
-        }
-
-        //Merge standard and error streams
-        pb.redirectErrorStream(true);
-
+    private PowerShell initialize(String powerShellExecutablePath) throws PowerShellNotAvailableException {
+        boolean initialized = false;
         try {
-            //Launch process
-            p = pb.start();
-
-            // A short wait detects an executable that exits immediately (wrong path, missing
-            // runtime). Waiting longer is pointless: a healthy PowerShell never exits, so the
-            // old 5 second wait was paid in full on every single session.
-            if (p.waitFor(500, TimeUnit.MILLISECONDS) && p.exitValue() != 0) {
-                throw new PowerShellNotAvailableException(
-                        "Cannot execute PowerShell. Please make sure that it is installed in your system. Errorcode:" + p.exitValue());
+            this.driverFile = PowerShellDriver.createTempFile();
+            Charset charset = consoleCharset(OSDetector.isWindows());
+            ProcessBuilder pb;
+            if (OSDetector.isWindows()) {
+                String codePage = PowerShellCodepage.getIdentifierByCodePageName(charset.name());
+                pb = new ProcessBuilder("cmd.exe", "/c", "chcp", codePage, ">", "NUL", "&",
+                        powerShellExecutablePath, "-ExecutionPolicy", "Bypass", "-NoLogo", "-NonInteractive",
+                        "-NoProfile", "-File", driverFile.getAbsolutePath());
+            } else {
+                pb = new ProcessBuilder(powerShellExecutablePath, "-NoLogo", "-NonInteractive", "-NoProfile",
+                        "-File", driverFile.getAbsolutePath());
             }
-        } catch (IOException | InterruptedException ex) {
+            pb.redirectErrorStream(true);
+            this.process = pb.start();
+
+            if (process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                // Without the output, "Process exited with code 1" hides the reason: a
+                // parse error in the driver, a missing executable or a policy problem
+                throw new PowerShellNotAvailableException(
+                        "Cannot execute PowerShell. Process exited with code " + process.exitValue()
+                                + readProcessOutput(process, charset));
+            }
+
+            this.commandWriter = new BufferedWriter(new OutputStreamWriter(
+                    new BufferedOutputStream(process.getOutputStream()), charset));
+            this.commandReader = new BufferedReader(new InputStreamReader(process.getInputStream(), charset));
+            this.executor = Executors.newFixedThreadPool(2);
+
+            this.processId = readProcessId();
+            if (OSDetector.isWindows() && this.processId <= 0) {
+                throw new PowerShellNotAvailableException("Cannot determine the PowerShell process ID");
+            }
+            checkSessionState();
+            initialized = true;
+            return this;
+        } catch (IOException ex) {
             throw new PowerShellNotAvailableException(
                     "Cannot execute PowerShell. Please make sure that it is installed in your system", ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new PowerShellNotAvailableException("Interrupted while starting PowerShell", ex);
+        } catch (PowerShellNotAvailableException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            throw new PowerShellNotAvailableException("Cannot initialize PowerShell console", ex);
+        } finally {
+            if (!initialized) {
+                this.broken = true;
+                close();
+            }
         }
+    }
 
-        //Prepare writer that will be used to send commands to powershell
-        this.commandWriter = new PrintWriter(new OutputStreamWriter(new BufferedOutputStream(p.getOutputStream())), true);
+    private void deleteDriverFile() {
+        if (driverFile != null) {
+            try {
+                Files.deleteIfExists(driverFile.toPath());
+                driverFile = null;
+            } catch (IOException ex) {
+                logger.log(Level.WARNING, "Cannot delete PowerShell driver " + driverFile, ex);
+            }
+        }
+    }
 
-        // Init thread pool. 2 threads are needed: one to write and read console and the other to close it
-        this.threadpool = Executors.newFixedThreadPool(2);
+    private void deleteTemporaryScript(File file) {
+        try {
+            Files.deleteIfExists(file.toPath());
+            temporaryScripts.remove(file);
+        } catch (IOException ex) {
+            logger.log(Level.WARNING, "Cannot delete temporary script " + file, ex);
+        }
+    }
 
-        //Get and store the PID of the process
-        this.pid = getPID();
-
-        return this;
+    private void deleteTemporaryScripts() {
+        for (File file : temporaryScripts) {
+            deleteTemporaryScript(file);
+        }
     }
 
 
     /**
-     * Execute a PowerShell command.
+     * Executes a command in this session and waits up to the configured {@code maxWait}.
+     * Calls are serialized because the session owns one input/output stream pair.
+     * User line breaks, including trailing blank lines, are preserved.
      * <p>
-     * This method launch a thread which will be executed in the already created
-     * PowerShell console context
+     * The response distinguishes command status from transport failures. A timeout, EOF,
+     * broken pipe or interruption invalidates the session; close it before opening another.
      *
-     * <p>
-     * The response is delimited by a marker printed by PowerShell after the command, so
-     * the output is returned complete even when it arrives in several chunks. Trailing
-     * blank lines are not part of the response and are discarded.
-     * <p>
-     * Calls are serialized: the session owns a single stdin/stdout pair, so two commands
-     * running at the same time would interleave their output and markers.
-     * <p>
-     * When the command does not finish within the configured {@code maxWait}, the session
-     * is left out of sync with the console: the response has {@code isTimeout()} set and
-     * the session is invalidated, so any later call throws {@link IllegalStateException}.
-     * Call {@code close()} to release its resources and open a new session to continue.
-     *
-     * @param command the command to call. Ex: dir
-     * @return PowerShellResponse the information returned by powerShell
+     * @param command PowerShell command text
+     * @return output and status of the command
+     * @throws IllegalStateException if the session is closed or invalidated
      */
     public synchronized PowerShellResponse executeCommand(String command) {
-        String commandOutput = "";
-        boolean isError = false;
-        boolean timeout = false;
+        checkSessionState();
+        if (command == null) {
+            throw new IllegalArgumentException("Command cannot be null");
+        }
+        PowerShellSettings currentSettings = currentSettings();
+        long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(currentSettings.maxWait);
+        long started = System.nanoTime();
+        this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
 
-        checkState();
-
-        // The same protocol for commands and scripts: the marker and the status are sent
-        // by the library after the invocation, so a script that fails early still answers
-        final String marker = "JPWS-" + UUID.randomUUID();
-        PowerShellCommandProcessor commandProcessor = new PowerShellCommandProcessor(p,
-                this.waitPause, marker);
-        Future<String> result = threadpool.submit(commandProcessor);
-
-        // The response is delimited by a marker printed after the command: the reader no
-        // longer has to guess where the output ends
-        //
-        // Writing happens in another thread: a command larger than the pipe buffer blocks
-        // until PowerShell reads it, and doing that on the caller thread froze the whole
-        // call with no timeout at all
-        final String commandToWrite = command;
-        final String endMarker = marker;
-        threadpool.submit(() -> {
-            commandWriter.println(commandToWrite);
-            // The result is captured first, because the line that closes the output below
-            // would overwrite $? and every command would look successful
-            commandWriter.println("$jsensorsStatus = $?");
-            // A script that does not end its output with a newline would glue the status to
-            // its last line ("progresoJPWR-STATUS:True"), so the line is closed first
-            commandWriter.println("Write-Output \"\"");
-            // The result travels in the same response thanks to the marker
-            commandWriter.println("Write-Output (\"" + PowerShellCommandProcessor.STATUS_PREFIX
-                    + "\" + $jsensorsStatus)");
-            commandWriter.println("Write-Output \"" + endMarker + "\"");
-        });
-
+        String id = UUID.randomUUID().toString().replace("-", "");
+        String marker = "JPWS-" + id;
+        PowerShellCommandProcessor commandProcessor = new PowerShellCommandProcessor(
+                commandReader, process, currentSettings.waitPause, marker);
+        Future<PowerShellResponse> result = null;
+        Future<?> writerResult = null;
+        PowerShellResponse response;
         try {
-            // get() returns immediately when the processor already finished, so there is
-            // no need to check isDone() first. Skipping it when it happened to be done
-            // discarded the output of every fast command.
-            commandOutput = result.get(maxWait, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException timeoutEx) {
-            timeout = true;
-            isError = true;
-            //Interrupt command after timeout
-            result.cancel(true);
-            markBroken();
-        } catch (InterruptedException | ExecutionException ex) {
-            logger.log(Level.SEVERE,
-                    "Unexpected error when processing PowerShell command", ex);
-            isError = true;
+            result = executor.submit(commandProcessor);
+
+            // Writing in another thread keeps the timeout effective even when a large
+            // command blocks because the operating system pipe is full.
+            String commandToWrite = PowerShellDriver.request(id, command);
+            writerResult = executor.submit(() -> {
+                try {
+                    commandWriter.write(commandToWrite);
+                    commandWriter.newLine();
+                    commandWriter.flush();
+                } catch (IOException ex) {
+                    logger.log(Level.SEVERE, "Cannot write command to PowerShell", ex);
+                    invalidateSession();
+                    throw new UncheckedIOException(ex);
+                }
+            });
+
+            response = result.get(currentSettings.maxWait, TimeUnit.MILLISECONDS);
+            if (!response.isError()) {
+                long remaining = timeoutNanos - (System.nanoTime() - started);
+                if (remaining <= 0) {
+                    throw new TimeoutException("Timed out waiting for the command writer");
+                }
+                writerResult.get(remaining, TimeUnit.NANOSECONDS);
+            }
+        } catch (CancellationException | RejectedExecutionException ex) {
+            // close() may shut down the executor between submission and completion.
+            response = PowerShellResponse.error("", false);
+        } catch (TimeoutException ex) {
+            response = PowerShellResponse.error("", true);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            response = PowerShellResponse.error("", false);
+        } catch (ExecutionException ex) {
+            logger.log(Level.SEVERE, "Unexpected error when processing PowerShell command", ex);
+            response = PowerShellResponse.error("", false);
         } finally {
-            // issue #2. Close and cancel processors/threads - Thanks to r4lly
-            // for helping me here
             commandProcessor.close();
-            this.lastCommandSucceeded = commandProcessor.getLastCommandSucceeded();
+            if (result != null && !result.isDone()) {
+                result.cancel(true);
+            }
+            if (writerResult != null && !writerResult.isDone()) {
+                writerResult.cancel(true);
+            }
         }
 
-        return new PowerShellResponse(isError, commandOutput, timeout);
+        if (response.isError()) {
+            invalidateSession();
+        }
+        // Under closeLock so close() cannot be overwritten by a command that was already
+        // running: after close() the status is UNKNOWN, not the result of that command
+        synchronized (closeLock) {
+            if (!this.closed && !this.broken) {
+                this.lastCommandStatus = response.getCommandStatus();
+            }
+        }
+        return response;
     }
 
     /**
-     * Execute a single command in PowerShell console and gets result
+     * Executes one command in a new session using the default PowerShell executable.
      *
      * @param command the command to execute
-     * @return response with the output of the command
+     * @return response with the output and status of the command
+     * @throws PowerShellNotAvailableException if PowerShell cannot be started
      */
     public static PowerShellResponse executeSingleCommand(String command) {
-        PowerShellResponse response = null;
+        return executeSingleCommand(command, null);
+    }
 
-        try (PowerShell session = PowerShell.openSession()) {
-            response = session.executeCommand(command);
-        } catch (PowerShellNotAvailableException ex) {
-            logger.log(Level.SEVERE, "PowerShell not available", ex);
+    /**
+     * Executes one command in a new session using a custom PowerShell executable.
+     *
+     * @param command the command to execute
+     * @param customPowerShellExecutablePath executable name or path, or {@code null} for the default
+     * @return response with the output and status of the command
+     * @throws PowerShellNotAvailableException if PowerShell cannot be started
+     */
+    public static PowerShellResponse executeSingleCommand(String command,
+                                                           String customPowerShellExecutablePath) {
+        if (command == null) {
+            throw new IllegalArgumentException("Command cannot be null");
         }
-
-        return response;
+        try (PowerShell session = PowerShell.openSession(customPowerShellExecutablePath)) {
+            return session.executeCommand(command);
+        }
     }
 
     /**
      * Allows to chain command executions providing a more fluent API.<p>
      * <p>
-     * This method allows also to optionally handle the response in a closure
+     * This method allows also to optionally handle the response in a closure.
+     * <p>
+     * Only the first handler is used, and its exceptions are logged instead of
+     * propagating; this keeps the behaviour of 3.3.1.
      *
-     * @param command  the command to execute
-     * @param response optionally, the response can be handled in a closure
+     * @param command   the command to execute
+     * @param response  optionally, the response can be handled in a closure
      * @return The {@link PowerShell} instance
      */
     public PowerShell executeCommandAndChain(String command, PowerShellResponseHandler... response) {
@@ -314,247 +426,326 @@ public class PowerShell implements AutoCloseable {
     }
 
     /**
-     * Indicates if the last executed command finished in error
-     * <p>
-     * The status is reported by PowerShell in the same response as the command, so this
-     * method does not start a new one, neither for commands nor for scripts.
-     * <p>
-     * A command that cannot be parsed is <b>not</b> reported here: PowerShell leaves
-     * {@code $?} untouched when it cannot parse the command, so this method still returns
-     * that the command succeeded. The parser error is available in
-     * {@link PowerShellResponse#getCommandOutput()}. Detecting it reliably requires
-     * reading the error stream separately, which is planned for 4.0.0.
+     * Indicates whether the last command reported a failure.
      *
-     * @return boolean
+     * @return true when PowerShell reported FAILURE or when the result is UNKNOWN
+     * @deprecated Use {@link PowerShellResponse#getCommandStatus()} from each response.
+     *             This session-wide method cannot represent UNKNOWN and can become stale
+     *             when several threads share a session.
      */
+    @Deprecated
     public boolean isLastCommandInError() {
-        // The status travels with every response. When it is unknown (a command that timed
-        // out or a process that died) there is nothing to report, and asking PowerShell for
-        // $? would answer for the query itself, not for the command
-        return Boolean.FALSE.equals(this.lastCommandSucceeded);
+        return this.lastCommandStatus != PowerShellCommandStatus.SUCCESS;
     }
 
     /**
-     * Executed the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script directly from its original path, preserving {@code $PSScriptRoot}
+     * and relative references.
      *
-     * @param scriptPath the full path of the script
-     * @return response with the output of the command
+     * @param scriptPath absolute path or a path relative to the PowerShell current location
+     * @return response with the output and status of the script
      */
     public PowerShellResponse executeScript(String scriptPath) {
         return executeScript(scriptPath, "");
     }
 
     /**
-     * Executed the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script directly from its original path.
      *
-     * @param scriptPath the full path of the script
-     * @param params     the parameters of the script
-     * @return response with the output of the command
+     * @param scriptPath absolute path or a path relative to the PowerShell current location
+     * @param params raw PowerShell arguments appended to the invocation
+     * @return response with the output and status of the script
      */
-    @SuppressWarnings("WeakerAccess")
-    public PowerShellResponse executeScript(String scriptPath, String params) {
-        try (BufferedReader srcReader = new BufferedReader(new FileReader(new File(scriptPath)))) {
-            return executeScript(srcReader, params);
-        } catch (FileNotFoundException fnfex) {
-            logger.log(Level.SEVERE,
-                    "Unexpected error when processing PowerShell script: file not found", fnfex);
-            return new PowerShellResponse(true, "Wrong script path: " + scriptPath, false);
-        } catch (IOException ioe) {
-            logger.log(Level.SEVERE,
-                    "Unexpected error when processing PowerShell script", ioe);
-            return new PowerShellResponse(true, "IO error reading: " + scriptPath, false);
+    public synchronized PowerShellResponse executeScript(String scriptPath, String params) {
+        checkSessionState();
+        if (scriptPath == null || scriptPath.trim().isEmpty()) {
+            return localError("Script path cannot be blank");
         }
+
+        // Keep the original path so PowerShell resolves relative paths in its own
+        // current location. A bare script name needs an explicit current-directory prefix.
+        String commandPath = scriptPath;
+        if (!new File(scriptPath).isAbsolute() && !scriptPath.contains("/") && !scriptPath.contains("\\")) {
+            commandPath = "." + File.separator + scriptPath;
+        }
+
+        // Single quotes prevent expansion; embedded quotes are doubled.
+        // Params remain intentionally raw PowerShell.
+        StringBuilder command = new StringBuilder("& '")
+                .append(commandPath.replace("'", "''"))
+                .append("'");
+        if (params != null && !params.trim().isEmpty()) {
+            command.append(' ').append(params);
+        }
+        return executeCommand(command.toString());
     }
 
     /**
-     * Execute the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script read from a resource through a temporary UTF-8 file with BOM.
+     * The temporary file is deleted after execution; the caller retains ownership of the reader.
      *
-     * @param srcReader the script as BufferedReader (when loading File from jar)
-     * @return response with the output of the command
+     * @param srcReader source of the script, for example a resource packaged in a JAR
+     * @return response with the output and status of the script
      */
     public PowerShellResponse executeScript(BufferedReader srcReader) {
         return executeScript(srcReader, "");
     }
 
     /**
-     * Execute the provided PowerShell script in PowerShell console and gets
-     * result.
+     * Executes a script read from a resource through a temporary UTF-8 file with BOM.
+     * The temporary file is deleted after execution; the caller retains ownership of the reader.
      *
-     * @param srcReader the script as BufferedReader (when loading File from jar)
-     * @param params    the parameters of the script
-     * @return response with the output of the command
+     * @param srcReader source of the script, for example a resource packaged in a JAR
+     * @param params raw PowerShell arguments appended to the invocation
+     * @return response with the output and status of the script
      */
-    public PowerShellResponse executeScript(BufferedReader srcReader, String params) {
-        PowerShellResponse response;
-        if (srcReader != null) {
-            File tmpFile = createWriteTempFile(srcReader);
-            if (tmpFile != null) {
-                try {
-                    // The call operator is required: a quoted path at the beginning of a
-                    // line is an expression, not a command, and an unquoted one breaks as
-                    // soon as the path contains a space (#23, #58)
-                    response = executeCommand("& \"" + tmpFile.getAbsolutePath() + "\" " + params);
-                } finally {
-                    // The session may be broken after a timeout: the temporary script has
-                    // to be removed even then
-                    if (!tmpFile.delete()) {
-                        logger.log(Level.FINE, "Cannot delete temporary script " + tmpFile);
-                    }
-                }
-            } else {
-                response = new PowerShellResponse(true, "Cannot create temp script file!", false);
-            }
-        } else {
-            logger.log(Level.SEVERE, "Script buffered reader is null!");
-            response = new PowerShellResponse(true, "Script buffered reader is null!", false);
+    public synchronized PowerShellResponse executeScript(BufferedReader srcReader, String params) {
+        checkSessionState();
+        if (srcReader == null) {
+            return localError("Script buffered reader cannot be null");
         }
 
-        return response;
+        File tmpFile = null;
+        try {
+            tmpFile = writeTempScript(srcReader);
+            return executeScript(tmpFile.getAbsolutePath(), params);
+        } catch (IOException ex) {
+            logger.log(Level.SEVERE, "Unexpected error while writing temporary PowerShell script", ex);
+            return localError("IO error writing temporary script: " + ex.getMessage());
+        } finally {
+            if (tmpFile != null) {
+                deleteTemporaryScript(tmpFile);
+            }
+        }
     }
 
-    // Writes a temp powershell script file based on the srcReader
-    private File createWriteTempFile(BufferedReader srcReader) {
-
-        BufferedWriter tmpWriter = null;
-        File tmpFile = null;
-
-        try {
-            tmpFile = File.createTempFile("psscript_" + new Date().getTime(), ".ps1", this.tempFolder);
-            if (!tmpFile.exists()) {
-                return null;
+    /** Writes a reader as UTF-8 with BOM so Windows PowerShell 5.1 also detects it. */
+    private File writeTempScript(BufferedReader srcReader) throws IOException {
+        File tmpFile = File.createTempFile("jpowershell_", ".ps1", currentSettings().tempFolder);
+        temporaryScripts.add(tmpFile);
+        try (BufferedWriter writer = Files.newBufferedWriter(tmpFile.toPath(), StandardCharsets.UTF_8)) {
+            writer.write('\uFEFF');
+            int first = srcReader.read();
+            if (first >= 0 && first != '\uFEFF') {
+                writer.write(first);
             }
-
-            tmpWriter = new BufferedWriter(new FileWriter(tmpFile));
-            String line;
-            while (srcReader != null && (line = srcReader.readLine()) != null) {
-                tmpWriter.write(line);
-                tmpWriter.newLine();
+            char[] buffer = new char[8192];
+            int read;
+            while ((read = srcReader.read(buffer, 0, buffer.length)) >= 0) {
+                writer.write(buffer, 0, read);
             }
-
-            tmpWriter.flush();
-        } catch (IOException ioex) {
-            logger.log(Level.SEVERE,
-                    "Unexpected error while writing temporary PowerShell script", ioex);
-        } finally {
+        } catch (IOException | RuntimeException ex) {
             try {
-                if (tmpWriter != null) {
-                    tmpWriter.close();
-                }
-            } catch (IOException ex) {
-                logger.log(Level.SEVERE,
-                        "Unexpected error when processing temporary PowerShell script", ex);
+                Files.deleteIfExists(tmpFile.toPath());
+                temporaryScripts.remove(tmpFile);
+            } catch (IOException cleanupError) {
+                ex.addSuppressed(cleanupError);
             }
+            throw ex;
         }
-
         return tmpFile;
     }
 
+    private PowerShellResponse localError(String message) {
+        this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
+        return PowerShellResponse.error(message, false);
+    }
+
     /**
-     * Closes all the resources used to maintain the PowerShell context
+     * Closes all the resources used to maintain the PowerShell context.
+     * This method is idempotent, can cancel an ongoing command and also works after
+     * a timeout or a partial initialization. Temporary deletion is retried on later calls.
      */
     @Override
-    public synchronized void close() {
-        if (this.closed) {
+    public void close() {
+        synchronized (closeLock) {
+            if (this.closed) {
+                deleteDriverFile();
+                deleteTemporaryScripts();
+                return;
+            }
+            this.closed = true;
+            this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
+
+            try {
+                if (process != null && process.isAlive() && !this.broken && commandWriter != null) {
+                    // Closing stdin ends the driver loop without another command round trip.
+                    commandWriter.close();
+                    if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                        terminateProcess();
+                    }
+                } else {
+                    terminateProcess();
+                }
+            } catch (IOException ex) {
+                logger.log(Level.WARNING, "Unexpected error when closing PowerShell", ex);
+                terminateProcess();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                terminateProcess();
+            } finally {
+                if (commandWriter != null) {
+                    try {
+                        commandWriter.close();
+                    } catch (IOException ex) {
+                        logger.log(Level.FINE, "Cannot close PowerShell input", ex);
+                    }
+                }
+                if (commandReader != null) {
+                    try {
+                        commandReader.close();
+                    } catch (IOException ex) {
+                        logger.log(Level.FINE, "Cannot close PowerShell output", ex);
+                    }
+                }
+                if (this.executor != null) {
+                    this.executor.shutdownNow();
+                    if (!Thread.currentThread().isInterrupted()) {
+                        try {
+                            this.executor.awaitTermination(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            logger.log(Level.FINE, "Interrupted while shutting down thread pool", ex);
+                        }
+                    }
+                }
+                deleteDriverFile();
+                deleteTemporaryScripts();
+            }
+        }
+    }
+
+    private void invalidateSession() {
+        if (!this.broken) {
+            logger.log(Level.WARNING, "The PowerShell session is no longer usable and has been invalidated."
+                    + " Close it and open a new session to keep working.");
+        }
+        this.broken = true;
+        this.lastCommandStatus = PowerShellCommandStatus.UNKNOWN;
+        terminateProcess();
+        if (this.executor != null) {
+            this.executor.shutdownNow();
+        }
+    }
+
+    private void terminateProcess() {
+        if (process == null || !terminationStarted.compareAndSet(false, true)) {
             return;
         }
-        this.closed = true;
 
+        boolean restoreInterrupt = Thread.interrupted();
         try {
-            if (p != null && p.isAlive()) {
-                commandWriter.println("exit");
-                if (!p.waitFor(2, TimeUnit.SECONDS)) {
-                    // A process that does not answer to "exit" is killed directly: the old
-                    // implementation shelled out to taskkill.exe, which does not exist
-                    // outside Windows
-                    logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.pid);
-                    p.destroyForcibly();
-                }
+            // Even if cmd.exe is gone, its PowerShell child and descendants may still live.
+            if (!process.isAlive() && !(OSDetector.isWindows() && this.processId > 0)) {
+                return;
             }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            if (p != null) {
-                p.destroyForcibly();
+
+            logger.log(Level.INFO, "Forcing PowerShell to close. PID: " + this.processId);
+            if (OSDetector.isWindows() && this.processId > 0) {
+                restoreInterrupt |= killWindowsProcessTree();
+            }
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+            try {
+                if (process.isAlive() && !process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    logger.log(Level.FINE, "PowerShell process did not exit after destroyForcibly()");
+                }
+            } catch (InterruptedException ex) {
+                restoreInterrupt = true;
             }
         } finally {
-            commandWriter.close();
-            if (p != null && p.isAlive()) {
+            if (restoreInterrupt) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private boolean killWindowsProcessTree() {
+        Process killer = null;
+        boolean interrupted = false;
+        try {
+            killer = new ProcessBuilder("taskkill.exe", "/PID", Long.toString(this.processId), "/T", "/F")
+                    .redirectErrorStream(true)
+                    .start();
+            if (!killer.waitFor(2, TimeUnit.SECONDS)) {
+                killer.destroyForcibly();
+                logger.log(Level.WARNING, "taskkill timed out for PowerShell PID " + this.processId);
+            } else if (killer.exitValue() != 0) {
+                logger.log(Level.WARNING, "taskkill failed for PowerShell PID " + this.processId
+                        + " with code " + killer.exitValue());
+            }
+        } catch (IOException ex) {
+            logger.log(Level.WARNING, "Cannot kill the PowerShell process tree for PID " + this.processId, ex);
+        } catch (InterruptedException ex) {
+            interrupted = true;
+        } finally {
+            if (killer != null) {
+                if (killer.isAlive()) {
+                    killer.destroyForcibly();
+                }
                 try {
-                    p.getInputStream().close();
+                    killer.getInputStream().close();
                 } catch (IOException ex) {
-                    logger.log(Level.SEVERE, "Unexpected error when closing streams", ex);
-                }
-            }
-            if (this.threadpool != null) {
-                this.threadpool.shutdownNow();
-                try {
-                    this.threadpool.awaitTermination(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    logger.log(Level.SEVERE, "Unexpected error when shutting down thread pool", ex);
+                    logger.log(Level.FINE, "Cannot close taskkill output", ex);
                 }
             }
         }
+        return interrupted;
     }
 
-    // Marks the session as unusable and kills the process behind it
-    private void markBroken() {
-        this.broken = true;
-        logger.log(Level.WARNING, "The PowerShell session did not answer in time and has been closed."
-                + " Open a new session to keep working.");
-        if (p != null && p.isAlive()) {
-            p.destroyForcibly();
+    private static String readProcessOutput(Process process, Charset charset) {
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), charset))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (output.length() > 0) {
+                    output.append(' ');
+                }
+                output.append(line);
+                if (output.length() > 4000) {
+                    break;
+                }
+            }
+        } catch (IOException ex) {
+            return "";
         }
-        // The two threads of the pool are not daemons: without this an abandoned session
-        // keeps the JVM alive even though the process is gone
-        if (this.threadpool != null) {
-            this.threadpool.shutdownNow();
-        }
+        return output.length() == 0 ? "" : ": " + output.toString().trim();
     }
 
-    //Checks if PowerShell have been already closed
-    private void checkState() {
+    private void checkSessionState() {
         if (this.closed) {
             throw new IllegalStateException("PowerShell is already closed. Please open a new session.");
         }
-
-        // The process can be gone because a script called exit or because it crashed: from
-        // here on every command would return an empty response as if it had run
-        if (!this.broken && p != null && !p.isAlive()) {
-            this.broken = true;
-            logger.log(Level.WARNING, "The PowerShell process is no longer running. Open a new session.");
+        if (!this.broken && (process == null || !process.isAlive())) {
+            invalidateSession();
         }
-
         if (this.broken) {
             throw new IllegalStateException("The PowerShell session is no longer usable."
                     + " Please open a new session.");
         }
     }
 
-    //Use Powershell command '$PID' in order to recover the process identifier
-    private long getPID() {
-        String commandOutput = executeCommand("$pid").getCommandOutput();
-
-        //Remove all non numeric characters
-        commandOutput = commandOutput.replaceAll("\\D", "");
-
-        if (!commandOutput.isEmpty()) {
-            return Long.valueOf(commandOutput);
-        }
-
-        return -1;
-    }
-
-    //Return the temp folder File object or null if the path does not exist
-    private File getTempFolder(String tempPath) {
-        if (tempPath != null) {
-            File folder = new File(tempPath);
-            if (folder.exists()) {
-                return folder;
+    // Use PowerShell's $PID to recover the process identifier without mixing it
+    // with digits that may appear in warnings or error messages.
+    private long readProcessId() {
+        PowerShellResponse response = executeCommand("$PID");
+        String commandOutput = response.getCommandOutput().trim();
+        if (!response.isError() && commandOutput.matches("[0-9]+")) {
+            try {
+                return Long.valueOf(commandOutput);
+            } catch (NumberFormatException ex) {
+                logger.log(Level.FINE, "Invalid PowerShell PID: " + commandOutput, ex);
             }
         }
-        return null;
+        throw new PowerShellNotAvailableException("Cannot determine the PowerShell process ID: status="
+                + response.getCommandStatus() + ", error=" + response.isError()
+                + ", output=" + abbreviate(commandOutput));
     }
+
+    private static String abbreviate(String text) {
+        return text.length() <= 400 ? text : text.substring(0, 400) + "...";
+    }
+
 }

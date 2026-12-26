@@ -13,301 +13,288 @@
  */
 package com.profesorfalken.jpowershell;
 
-import org.junit.After;
 import org.junit.Assert;
-import org.junit.Assume;
-import org.junit.Before;
-import org.junit.BeforeClass;
 import org.junit.Test;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.HashMap;
-import java.util.Map;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.Reader;
+import java.io.StringReader;
 
-/**
- * Behaviour of the end-of-response marker, exercised with a fake shell so the scenarios
- * that used to fail can be reproduced without PowerShell installed.
- *
- * @author Javier Garcia Alonso
- */
+/** Unit tests for the response protocol; they run on every operating system. */
 public class MarkerProtocolTest {
 
-    private File shell;
+    private static final String MARKER = "JPWS-test";
 
-    @BeforeClass
-    public static void requireUnix() {
-        Assume.assumeFalse("Relies on a shell script", OSDetector.isWindows());
-        Assume.assumeTrue("bash is not available", new File("/bin/bash").canExecute());
-    }
-
-    @Before
-    public void createFakeShell() throws IOException {
-        shell = File.createTempFile("jpowershell_marker_", ".sh");
-        String script = "#!/bin/bash\n"
-                + "skip=0\n"
-                + "failed=0\n"
-                + "while IFS= read -r line; do\n"
-                + "  case \"$line\" in\n"
-                + "    '$pid') echo 4242 ;;\n"
-                + "    '$jsensorsStatus = $?') : ;;\n"
-                + "    'Write-Output \"\"') echo '' ;;\n"
-                + "    *JPWR-STATUS:*)\n"
-                + "        if [ \"$failed\" = \"1\" ]; then echo 'JPWR-STATUS:False'; else echo 'JPWR-STATUS:True'; fi\n"
-                + "        failed=0 ;;\n"
-                + "    'Write-Output \"JPWS-'*)\n"
-                + "        marker=${line#Write-Output \\\"}\n"
-                + "        marker=${marker%\\\"}\n"
-                + "        if [ \"$skip\" = \"1\" ]; then skip=0; else echo \"$marker\"; fi ;;\n"
-                + "    exit) exit 0 ;;\n"
-                + "    crlf) printf 'out\\r\\n\\r\\n' ;;\n"
-                + "    sin_salto) printf 'progreso' ;;\n"
-                + "    incompleto) skip=1 ;;\n"
-                + "    falla) echo boom; failed=1 ;;\n"
-                + "    nada) : ;;\n"
-                + "    lento) echo l1; sleep 0.15; echo l2; sleep 0.15; echo l3 ;;\n"
-                // executeScript appends the parameters, so the line may end with a space
-                + "    '& \"'*ps1*)\n"
-                + "        path=$(echo \"$line\" | sed 's/^& \"//; s/\" *$//')\n"
-                + "        if grep -q throw \"$path\" 2>/dev/null; then echo 'antes'; failed=1; else echo 'hola desde script'; exit 0; fi ;;\n"
-                + "    *) echo \"OUT[$line]\" ;;\n"
-                + "  esac\n"
-                + "done\n";
-        Files.write(shell.toPath(), script.getBytes(StandardCharsets.UTF_8));
-        Assert.assertTrue("Cannot make the fake shell executable", shell.setExecutable(true));
-    }
-
-    @After
-    public void deleteFakeShell() {
-        if (shell != null) {
-            Assert.assertTrue("Cannot delete the fake shell", shell.delete());
-        }
-    }
-
-    private PowerShell openSession(long maxWait) {
-        Map<String, String> config = new HashMap<>();
-        config.put("maxWait", String.valueOf(maxWait));
-        return PowerShell.openSession(shell.getAbsolutePath()).configuration(config);
-    }
-
-    /**
-     * A command that writes nothing used to consume the whole maxWait and come back as a
-     * timeout (issue #11).
-     */
     @Test
-    public void testCommandWithoutOutputFinishesImmediately() {
-        try (PowerShell powerShell = openSession(5000)) {
-            long start = System.currentTimeMillis();
-            PowerShellResponse response = powerShell.executeCommand("nada");
-            long elapsed = System.currentTimeMillis() - start;
+    public void successfulResponseContainsOutputAndStatus() throws Exception {
+        PowerShellResponse response = response("hola\n\n" + MARKER + ":True\n", true);
 
-            Assert.assertFalse("A command without output should not time out", response.isTimeout());
-            Assert.assertEquals("", response.getCommandOutput());
-            Assert.assertTrue("It should not wait for the full timeout: " + elapsed + " ms", elapsed < 2000);
-        }
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+        Assert.assertEquals("hola\n", response.getCommandOutput());
     }
 
-    /**
-     * Output written in several chunks used to be cut when the stream went quiet.
-     */
     @Test
-    public void testSlowOutputIsComplete() {
-        try (PowerShell powerShell = openSession(5000)) {
-            PowerShellResponse response = powerShell.executeCommand("lento");
+    public void failedCommandIsNotAnInfrastructureError() throws Exception {
+        PowerShellResponse response = response("boom\n\n" + MARKER + ":False\n", true);
 
-            Assert.assertFalse("Should not time out", response.isTimeout());
-            Assert.assertEquals("l1\nl2\nl3", response.getCommandOutput());
-        }
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.FAILURE, response.getCommandStatus());
+        Assert.assertEquals("boom\n", response.getCommandOutput());
     }
 
-    /**
-     * The status travels in the same response, so the marker line cannot make a failed
-     * command look successful.
-     */
     @Test
-    public void testLastCommandInErrorUsesTheReportedStatus() {
-        try (PowerShell powerShell = openSession(5000)) {
-            powerShell.executeCommand("falla");
-            Assert.assertTrue("The failed command should be reported", powerShell.isLastCommandInError());
+    public void commandWithoutOutputFinishes() throws Exception {
+        PowerShellResponse response = response("\n" + MARKER + ":True\n", true);
 
-            powerShell.executeCommand("eco");
-            Assert.assertFalse("The next command succeeded", powerShell.isLastCommandInError());
-        }
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("", response.getCommandOutput());
     }
 
-    /**
-     * A script that calls exit closes the process before the marker. Its output has to be
-     * returned instead of waiting for the timeout (issue #87).
-     */
     @Test
-    public void testScriptThatExitsReturnsItsOutput() throws IOException {
-        File script = File.createTempFile("jpowershell_exit_", ".ps1");
-        try {
-            Files.write(script.toPath(), "Write-Output 'irrelevant'\n".getBytes(StandardCharsets.UTF_8));
+    public void markerCanBeSplitAcrossReads() throws Exception {
+        String raw = "first\nsecond\n\n" + MARKER + ":True\n";
+        BufferedReader reader = new BufferedReader(new ChunkedReader(raw, 3), 1);
 
-            try (PowerShell powerShell = openSession(5000)) {
-                long start = System.currentTimeMillis();
-                PowerShellResponse response = powerShell.executeScript(script.getAbsolutePath());
-                long elapsed = System.currentTimeMillis() - start;
+        PowerShellResponse response = processor(reader, true).call();
 
-                Assert.assertFalse("A dead process should not be reported as a timeout", response.isTimeout());
-                Assert.assertEquals("hola desde script", response.getCommandOutput());
-                Assert.assertTrue("It should not wait for the full timeout: " + elapsed + " ms", elapsed < 2000);
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("first\nsecond\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void statusCanArriveInReadsAfterTheMarker() throws Exception {
+        String raw = "out\n\n" + MARKER + ":True\n";
+        BufferedReader reader = new BufferedReader(new ChunkedReader(raw, 1), 1);
+
+        PowerShellResponse response = processor(reader, true).call();
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+        Assert.assertEquals("out\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void splitCrlfDoesNotContaminateTheNextResponse() throws Exception {
+        String esc = "\u001B";
+        String raw = "one\r\n\r\n" + MARKER + ":True\r\n" + esc + "[?1h"
+                + "two\r\n\r\n" + MARKER + ":False\r\n";
+        ChunkedReader chunks = new ChunkedReader(raw, 1);
+        BufferedReader reader = new BufferedReader(chunks, 1);
+
+        PowerShellResponse first = processor(reader, true).call();
+        PowerShellResponse second = processor(reader, true).call();
+
+        Assert.assertEquals(PowerShellCommandStatus.SUCCESS, first.getCommandStatus());
+        Assert.assertEquals("one\r\n", first.getCommandOutput());
+        Assert.assertEquals("Second response: error=" + second.isError() + ", output="
+                        + second.getCommandOutput().replace("\r", "\\r").replace("\n", "\\n"),
+                PowerShellCommandStatus.FAILURE, second.getCommandStatus());
+        Assert.assertEquals("two\r\n", second.getCommandOutput());
+    }
+
+    @Test
+    public void eofBeforeMarkerIsAnErrorAndPreservesPartialOutput() throws Exception {
+        PowerShellResponse response = response("partial\n", false);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertFalse(response.isTimeout());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("partial\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void malformedStatusIsAnError() throws Exception {
+        PowerShellResponse response = response("out\n\n" + MARKER + ":Perhaps\n", true);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("out\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void unknownStatusAlsoRemovesTheProtocolSeparator() throws Exception {
+        PowerShellResponse response = response("before\n\n" + MARKER + ":UNKNOWN\n", true);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("before\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void truncatedCrlfTrailerIsAnError() throws Exception {
+        PowerShellResponse response = response("out\n\n" + MARKER + ":True\r", false);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("out\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void carriageReturnWithoutLineFeedIsMalformed() throws Exception {
+        PowerShellResponse response = response("out\n\n" + MARKER + ":True\rX", true);
+
+        Assert.assertTrue(response.isError());
+        Assert.assertEquals(PowerShellCommandStatus.UNKNOWN, response.getCommandStatus());
+        Assert.assertEquals("out\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void outputWithoutTrailingNewlineIsNotGluedToMarker() throws Exception {
+        PowerShellResponse response = response("progreso\n" + MARKER + ":True\n", true);
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("progreso", response.getCommandOutput());
+    }
+
+    @Test
+    public void intentionalTrailingBlankLinesArePreserved() throws Exception {
+        PowerShellResponse response = response("a\n\n\n\n" + MARKER + ":True\n", true);
+
+        Assert.assertEquals("a\n\n\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void windowsLineEndingsAreHandled() throws Exception {
+        PowerShellResponse response = response("out\r\n\r\n" + MARKER + ":True\r\n", true);
+
+        Assert.assertEquals("out\r\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void intentionalWindowsBlankLineIsPreserved() throws Exception {
+        PowerShellResponse response = response("out\r\n\r\n\r\n" + MARKER + ":True\r\n", true);
+
+        Assert.assertEquals("out\r\n\r\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void userCarriageReturnBeforeUnixSeparatorIsPreserved() throws Exception {
+        PowerShellResponse response = response("abc\r\n" + MARKER + ":True\n", true);
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("abc\r", response.getCommandOutput());
+    }
+
+    @Test
+    public void userLineFeedBeforeWindowsSeparatorIsPreserved() throws Exception {
+        PowerShellResponse response = response("abc\n\r\n" + MARKER + ":True\r\n", true);
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("abc\n", response.getCommandOutput());
+    }
+
+    @Test
+    public void ansiSequencesAreRemovedWithoutLosingOutput() throws Exception {
+        String esc = "\u001B";
+        String raw = esc + "[?1h" + esc + "[?1lout\n\n" + esc + "[?1h"
+                + MARKER + ":True\n" + esc + "[?1h";
+
+        PowerShellResponse response = response(raw, true);
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals("out\n", response.getCommandOutput());
+        Assert.assertFalse(response.getCommandOutput().contains(esc));
+    }
+
+    @Test
+    public void largeOutputIsNotTruncated() throws Exception {
+        StringBuilder output = new StringBuilder();
+        for (int i = 0; i < 2000; i++) {
+            output.append("line").append(i).append('\n');
+        }
+        String raw = output.append('\n').append(MARKER).append(":True\n").toString();
+
+        PowerShellResponse response = response(raw, true);
+
+        Assert.assertFalse(response.isError());
+        Assert.assertEquals(2000, response.getCommandOutput().split("\\n").length);
+    }
+
+    private static PowerShellResponse response(String raw, boolean alive) throws Exception {
+        return processor(new BufferedReader(new StringReader(raw)), alive).call();
+    }
+
+    private static PowerShellCommandProcessor processor(BufferedReader reader, boolean alive) {
+        return new PowerShellCommandProcessor(reader, new FakeProcess(alive), 1, MARKER);
+    }
+
+    private static final class ChunkedReader extends Reader {
+        private final String content;
+        private final int chunkSize;
+        private int position;
+
+        private ChunkedReader(String content, int chunkSize) {
+            this.content = content;
+            this.chunkSize = chunkSize;
+        }
+
+        @Override
+        public int read(char[] buffer, int offset, int length) {
+            if (position >= content.length()) {
+                return -1;
             }
-        } finally {
-            Assert.assertTrue("Cannot delete the script", script.delete());
+            int count = Math.min(Math.min(length, chunkSize), content.length() - position);
+            content.getChars(position, position + count, buffer, offset);
+            position += count;
+            return count;
+        }
+
+        @Override
+        public boolean ready() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+            // Nothing to close.
         }
     }
 
-    /**
-     * A command whose marker never arrives is a command that never finished. The session
-     * cannot be trusted afterwards, so it fails fast instead of returning the output of
-     * the next command (issues #54 and #91).
-     */
-    @Test
-    public void testUnfinishedCommandBreaksTheSession() {
-        PowerShell powerShell = openSession(1500);
-        try {
-            PowerShellResponse response = powerShell.executeCommand("incompleto");
-            Assert.assertTrue("Should time out", response.isTimeout());
+    private static final class FakeProcess extends Process {
+        private final boolean alive;
 
-            try {
-                powerShell.executeCommand("eco");
-                Assert.fail("The session should not accept more commands after a timeout");
-            } catch (IllegalStateException expected) {
-                Assert.assertTrue(expected.getMessage().contains("no longer usable"));
-            }
-        } finally {
-            powerShell.close();
-        }
-    }
-
-    /**
-     * A command larger than the pipe buffer used to block the caller with no timeout
-     * (issue #75): the write now happens on another thread.
-     */
-    @Test
-    public void testLargeCommandIsWritten() {
-        StringBuilder command = new StringBuilder("eco ");
-        for (int i = 0; i < 100000; i++) {
-            command.append('x');
+        private FakeProcess(boolean alive) {
+            this.alive = alive;
         }
 
-        try (PowerShell powerShell = openSession(20000)) {
-            long start = System.currentTimeMillis();
-            PowerShellResponse response = powerShell.executeCommand(command.toString());
-            long elapsed = System.currentTimeMillis() - start;
-
-            Assert.assertFalse("Should not time out", response.isTimeout());
-            Assert.assertTrue("Output truncated: " + response.getCommandOutput().length(),
-                    response.getCommandOutput().length() > 90000);
-            Assert.assertTrue("Took too long: " + elapsed + " ms", elapsed < 15000);
+        @Override
+        public OutputStream getOutputStream() {
+            return new ByteArrayOutputStream();
         }
-    }
 
-    /**
-     * Once the process is gone there is no session: later commands must fail instead of
-     * returning an empty response as if they had run.
-     */
-    @Test
-    public void testDeadProcessInvalidatesTheSession() throws IOException {
-        File script = File.createTempFile("jpowershell_dead_", ".ps1");
-        try {
-            Files.write(script.toPath(), "Write-Output 'bye'\n".getBytes(StandardCharsets.UTF_8));
-
-            try (PowerShell powerShell = openSession(3000)) {
-                powerShell.executeScript(script.getAbsolutePath());
-
-                try {
-                    powerShell.executeCommand("eco");
-                    Assert.fail("A command on a dead process should not succeed silently");
-                } catch (IllegalStateException expected) {
-                    Assert.assertTrue(expected.getMessage().contains("no longer usable"));
-                }
-            }
-        } finally {
-            Assert.assertTrue("Cannot delete the script", script.delete());
+        @Override
+        public InputStream getInputStream() {
+            return new ByteArrayInputStream(new byte[0]);
         }
-    }
 
-    /**
-     * The temporary script is written wherever java.io.tmpdir or tempFolder says, which on
-     * Windows is usually C:\Users\<name>\AppData\Local\Temp. A space in that path used
-     * to break the invocation (#23, #58).
-     */
-    @Test
-    public void testScriptPathWithSpaces() throws IOException {
-        File directory = Files.createTempDirectory("jpws space").toFile();
-        File script = new File(directory, "mi script.ps1");
-        try {
-            Files.write(script.toPath(), "Write-Output 'irrelevant'\n".getBytes(StandardCharsets.UTF_8));
-
-            Map<String, String> config = new HashMap<>();
-            config.put("maxWait", "5000");
-            config.put("tempFolder", directory.getAbsolutePath());
-
-            try (PowerShell powerShell = PowerShell.openSession(shell.getAbsolutePath()).configuration(config)) {
-                PowerShellResponse response = powerShell.executeScript(script.getAbsolutePath());
-
-                Assert.assertFalse("Should not time out", response.isTimeout());
-                Assert.assertEquals("hola desde script", response.getCommandOutput());
-            }
-        } finally {
-            Assert.assertTrue("Cannot delete the script", script.delete());
-            Assert.assertTrue("Cannot delete the directory", directory.delete());
+        @Override
+        public InputStream getErrorStream() {
+            return new ByteArrayInputStream(new byte[0]);
         }
-    }
 
-    /**
-     * Windows line endings used to lose the last "\r\n" of the output when the status
-     * line was stripped, leaving an orphan "\r" behind.
-     */
-    @Test
-    public void testWindowsLineEndingsArePreserved() {
-        try (PowerShell powerShell = openSession(5000)) {
-            Assert.assertEquals("out", powerShell.executeCommand("crlf").getCommandOutput());
+        @Override
+        public int waitFor() {
+            return 0;
         }
-    }
 
-    /**
-     * A script that throws used to print no marker, because the marker was written at the
-     * end of the .ps1 and the script never reached it: the call waited for maxWait and the
-     * session was destroyed, losing the error. The marker now comes from the library.
-     */
-    @Test
-    public void testScriptThatThrowsReturnsItsOutput() throws IOException {
-        File script = File.createTempFile("jpowershell_throw_", ".ps1");
-        try {
-            Files.write(script.toPath(), "Write-Output 'antes'\nthrow 'roto'\n".getBytes(StandardCharsets.UTF_8));
-
-            try (PowerShell powerShell = openSession(8000)) {
-                long start = System.currentTimeMillis();
-                PowerShellResponse response = powerShell.executeScript(script.getAbsolutePath());
-                long elapsed = System.currentTimeMillis() - start;
-
-                Assert.assertFalse("A failing script should not time out", response.isTimeout());
-                Assert.assertEquals("antes", response.getCommandOutput());
-                Assert.assertTrue("The failure has to be reported", powerShell.isLastCommandInError());
-                Assert.assertTrue("It should not wait for the timeout: " + elapsed + " ms", elapsed < 4000);
-            }
-        } finally {
-            Assert.assertTrue("Cannot delete the script", script.delete());
+        @Override
+        public int exitValue() {
+            return 0;
         }
-    }
 
-    /**
-     * A script whose output does not end with a newline used to glue the status line to
-     * its last line ("progresoJPWR-STATUS:True") and lose the status.
-     */
-    @Test
-    public void testOutputWithoutTrailingNewline() {
-        try (PowerShell powerShell = openSession(5000)) {
-            PowerShellResponse response = powerShell.executeCommand("sin_salto");
+        @Override
+        public void destroy() {
+            // Nothing to destroy.
+        }
 
-            Assert.assertEquals("progreso", response.getCommandOutput());
-            Assert.assertFalse("The status has to be read", powerShell.isLastCommandInError());
+        @Override
+        public boolean isAlive() {
+            return alive;
         }
     }
 }

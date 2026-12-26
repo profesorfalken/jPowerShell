@@ -27,6 +27,20 @@ class PowerShellCodepage {
 
     private static final Map<String, String> codePages = new HashMap<>();
 
+    // Names that the JVM reports for the Windows code pages of Japanese, Korean, Thai and
+    // Traditional Chinese. They are not in the table above, and the fallback to 65001 left
+    // Java decoding with the original charset while the console switched to UTF-8.
+    private static final Map<String, String> aliases = new HashMap<>();
+
+    static {
+        aliases.put("windows-31j", "932");
+        aliases.put("x-windows-949", "949");
+        aliases.put("x-windows-874", "874");
+        aliases.put("x-windows-950", "950");
+        aliases.put("ms932", "932");
+        aliases.put("sjis", "932");
+    }
+
     static {
         codePages.put("37", "IBM037");
         codePages.put("437", "IBM437");
@@ -200,6 +214,10 @@ class PowerShellCodepage {
      */
     public static String getIdentifierByCodePageName(String cpName) {
         if (cpName != null) {
+            String alias = aliases.get(cpName.toLowerCase());
+            if (alias != null) {
+                return alias;
+            }
             for (Entry<String, String> codePage : codePages.entrySet()) {
                 if (codePage.getValue().toLowerCase().equals(cpName.toLowerCase())) {
                     return codePage.getKey();

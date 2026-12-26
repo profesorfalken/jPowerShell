@@ -16,50 +16,63 @@
 package com.profesorfalken.jpowershell;
 
 /**
- * Response of PowerShell command. This object encapsulate all the useful
- * returned information
- *
- * @author Javier Garcia Alonso
+ * Immutable result of a PowerShell command.
  */
 public class PowerShellResponse {
 
     private final boolean error;
     private final String commandOutput;
     private final boolean timeout;
+    private final PowerShellCommandStatus commandStatus;
 
-    PowerShellResponse(boolean isError, String commandOutput, boolean timeout) {
-        this.error = isError;
+    PowerShellResponse(boolean error, String commandOutput, boolean timeout,
+                       PowerShellCommandStatus commandStatus) {
+        this.error = error;
         this.commandOutput = commandOutput;
         this.timeout = timeout;
+        this.commandStatus = commandStatus;
+    }
+
+    static PowerShellResponse error(String commandOutput, boolean timeout) {
+        return new PowerShellResponse(true, commandOutput, timeout, PowerShellCommandStatus.UNKNOWN);
     }
 
     /**
-     * True if the command could not be correctly executed (timeout or unexpected error)<p>
+     * Returns {@code true} when the library could not obtain a complete response,
+     * for example because of a timeout, a broken pipe or a terminated process.
+     * Command errors reported by PowerShell are exposed by {@link #getCommandStatus()}.
      *
-     * If you want to check if the command itself finished in error, use the method {@link PowerShell#isLastCommandInError()}
-     * instead
-     *
-     * @return boolean value
+     * @return true if the response is incomplete or unreliable
      */
     public boolean isError() {
         return error;
     }
 
     /**
-     * Retrieves the content returned by the executed command
+     * Retrieves the content returned by the executed command.
      *
-     * @return boolean value
+     * @return command output, never {@code null}
      */
     public String getCommandOutput() {
         return commandOutput;
     }
 
     /**
-     * True if the command finished in timeout
+     * Returns whether the command exceeded the configured timeout.
      *
-     * @return boolean value
+     * @return true if the command timed out
      */
     public boolean isTimeout() {
         return timeout;
+    }
+
+    /**
+     * Returns the result reported by PowerShell. Unlike {@link #isError()}, this
+     * distinguishes a command failure from a failure of the communication layer.
+     *
+     * @return SUCCESS, FAILURE or UNKNOWN when no trustworthy status was received
+     */
+    public PowerShellCommandStatus getCommandStatus() {
+        return commandStatus;
     }
 }
