@@ -28,10 +28,7 @@ Other changes a 3.3.1 user can notice:
 
 - `executeCommand(null)` throws `IllegalArgumentException` (3.3.1 sent the text `null` to PowerShell) and `executeScript(null)` returns an `UNKNOWN` response (3.3.1 threw `NullPointerException`).
 - A native command that writes to stderr and exits with 0 now yields `FAILURE`; 3.3.1 reported no error.
-- The text of an error in the output keeps the PowerShell message instead of the wrapper; the position is no longer prefixed with `At line:...`.
-
-- `PowerShellNotAvailableException` was already an unchecked `RuntimeException` in 3.3.1; its Javadoc and a `serialVersionUID` were the only changes.
-- `executeCommandAndChain` retains the original first-handler behavior.
+- The text of an error in the output keeps the PowerShell message; the `At line:...` position prefix is no longer included.
 
 ## Installation
 
@@ -220,13 +217,10 @@ On Windows, forced cleanup attempts `taskkill.exe /T /F` for the PowerShell proc
 
 Windows sessions currently start with `-ExecutionPolicy Bypass` for compatibility. Execute only trusted commands and scripts.
 
-## Build and test
+## Contributing
 
-```bash
-mvn clean verify
-```
-
-The build runs unit and real-PowerShell functional tests, packages sources and Javadoc, and checks JaCoCo coverage (minimum 60% lines and 50% branches). CI covers JDK 8, 11, 17 and 21 on Ubuntu and Windows, with an additional pwsh pass on Windows. macOS is supported at runtime with `pwsh`, but it is not part of the CI matrix. CI fails for missing reports, skipped tests or test failures.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the build,
+test and release commands.
 
 ## License
 
