@@ -19,19 +19,21 @@ A small Java API for executing PowerShell commands and scripts. It supports one-
 
 Version 4.0.0 is a major release because it changes response and execution semantics:
 
-- `PowerShellResponse` now exposes `getCommandStatus()` and distinguishes command failures from incomplete transport responses. `isLastCommandInError()` is deprecated and fails closed for `UNKNOWN`.
+- `PowerShellResponse` adds `getCommandStatus()` (`SUCCESS`, `FAILURE`, `UNKNOWN`). `isError()` still means an incomplete or unreliable response; it is now also true when the process dies, and `getCommandStatus()` tells a command failure from a transport problem. `isLastCommandInError()` is deprecated and reports true for `UNKNOWN`.
 - Invalid configuration values throw `IllegalArgumentException` instead of being logged and partially applied.
 - A missing script normally returns `FAILURE` while keeping the session usable, instead of the previous local error response.
 - Hosting, formatting, buffering, stream ordering and `exit` follow the dedicated runspace semantics described below.
 
-Compatibility clarifications:
+Other changes a 3.3.1 user can notice:
 
-- `PowerShellNotAvailableException` was already an unchecked `RuntimeException` in 3.3.1; only its documentation was corrected.
+- `executeCommand(null)` throws `IllegalArgumentException` (3.3.1 sent the text `null` to PowerShell) and `executeScript(null)` returns an `UNKNOWN` response (3.3.1 threw `NullPointerException`).
+- A native command that writes to stderr and exits with 0 now yields `FAILURE`; 3.3.1 reported no error.
+- The text of an error in the output keeps the PowerShell message instead of the wrapper; the position is no longer prefixed with `At line:...`.
+
+- `PowerShellNotAvailableException` was already an unchecked `RuntimeException` in 3.3.1; its Javadoc and a `serialVersionUID` were the only changes.
 - `executeCommandAndChain` retains the original first-handler behavior.
 
 ## Installation
-
-> **Release status:** this source tree prepares version 4.0.0. The Maven Central coordinates below become valid only after the maintainers publish that version; this branch does not publish artifacts by itself.
 
 ```xml
 <dependency>
@@ -125,7 +127,8 @@ Map<String, String> config = new HashMap<>();
 config.put("maxWait", "30000");
 config.put("waitPause", "5");
 
-try (PowerShell powerShell = PowerShell.openSession().configuration(config)) {
+try (PowerShell powerShell = PowerShell.openSession()) {
+    powerShell.configuration(config);
     // Use the session.
 }
 ```
@@ -205,7 +208,13 @@ The following behavior is intentional and important for compatibility:
 
 ### Interactive console input
 
-Standard input is reserved for the protocol between Java and the driver. Interactive console input (`[Console]::In.ReadLine()`, `Read-Host`, `ReadKey`, and similar commands) is **not supported**. It can block waiting for input or consume protocol data, ending in `timeout=true`, `error=true` and `UNKNOWN`, and invalidating the session. Pass input through command parameters, script arguments, files or environment variables instead.
+Standard input is reserved for the protocol between Java and the driver. Interactive console input is **not supported**:
+
+- A command that reads stdin, such as `[Console]::In.ReadLine()`, consumes the next protocol request: it ends in `timeout=true`, `error=true`, `UNKNOWN` and an invalidated session.
+- `Read-Host` and `ReadKey` return `FAILURE` quickly and leave the session usable.
+- `[Console]::SetIn(...)` does not affect the protocol, which reads the standard input through its own reader.
+
+Pass input through command parameters, script arguments, files or environment variables instead.
 
 On Windows, forced cleanup attempts `taskkill.exe /T /F` for the PowerShell process tree, even if the `cmd.exe` wrapper has exited, and then terminates the wrapper. This is best effort: if the PID is unavailable, `taskkill` fails or cleanup is interrupted again, child processes can survive. Java 8 has no portable process-tree API on Unix; only the direct process is guaranteed to be terminated there, so detached child processes can survive.
 

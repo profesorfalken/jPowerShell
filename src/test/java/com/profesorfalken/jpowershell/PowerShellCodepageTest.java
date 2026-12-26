@@ -36,4 +36,12 @@ public class PowerShellCodepageTest {
         Assert.assertEquals("65001", PowerShellCodepage.getIdentifierByCodePageName(null));
         Assert.assertNull(PowerShellCodepage.getCodePageNameByIdetifier("not-a-codepage"));
     }
+
+    @Test
+    public void mapsTheNamesTheJvmReportsForAsianWindowsCodePages() {
+        Assert.assertEquals("932", PowerShellCodepage.getIdentifierByCodePageName("windows-31j"));
+        Assert.assertEquals("949", PowerShellCodepage.getIdentifierByCodePageName("x-windows-949"));
+        Assert.assertEquals("874", PowerShellCodepage.getIdentifierByCodePageName("x-windows-874"));
+        Assert.assertEquals("950", PowerShellCodepage.getIdentifierByCodePageName("x-windows-950"));
+    }
 }

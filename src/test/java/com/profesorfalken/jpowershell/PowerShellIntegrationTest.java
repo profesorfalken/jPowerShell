@@ -853,4 +853,23 @@ public class PowerShellIntegrationTest {
             Assert.assertTrue(next.getCommandOutput().contains("next"));
         }
     }
+
+    /**
+     * [Console]::In is global and mutable: a command replacing it used to make the
+     * driver read something else and end the session.
+     */
+    @Test
+    public void testProtocolSurvivesConsoleInReplacement() {
+        try (PowerShell powerShell = openSession()) {
+            PowerShellResponse response = powerShell.executeCommand(
+                    "[Console]::SetIn([System.IO.StringReader]::new('x')); Write-Output 'still here'");
+
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, response.getCommandStatus());
+            Assert.assertTrue(response.getCommandOutput().contains("still here"));
+
+            PowerShellResponse next = powerShell.executeCommand("Write-Output 'next'");
+            Assert.assertEquals(PowerShellCommandStatus.SUCCESS, next.getCommandStatus());
+            Assert.assertTrue(next.getCommandOutput().contains("next"));
+        }
+    }
 }

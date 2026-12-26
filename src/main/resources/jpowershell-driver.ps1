@@ -33,7 +33,12 @@ $__jpwsStdout = [System.IO.StreamWriter]::new(
 $__jpwsStdout.NewLine = [System.Console]::Out.NewLine
 $__jpwsStdout.AutoFlush = $true
 
-while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
+# A private reader over the standard input: [Console]::In is global and a command calling
+# [Console]::SetIn would make this loop read something else and end the session
+$__jpwsStdin = [System.IO.StreamReader]::new(
+    [System.Console]::OpenStandardInput(), [System.Console]::InputEncoding)
+
+while (($__jpwsRequest = $__jpwsStdin.ReadLine()) -ne $null) {
     $__jpwsSeparator = $__jpwsRequest.IndexOf(' ')
     $__jpwsId = $__jpwsRequest.Substring(0, $__jpwsSeparator)
     $__jpwsText = [System.Text.Encoding]::UTF8.GetString(
@@ -115,7 +120,19 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
                 $__jpwsStdout.WriteLine($__jpwsRecord.ToString())
             }
             if ($null -ne $__jpwsInvokeError) {
-                $__jpwsStdout.WriteLine($__jpwsInvokeError.ToString())
+                # The reflection wrapper hides the real error; the streams usually have it
+                # already, but a terminating error that never reached them only lives here
+                $__jpwsReason = $__jpwsInvokeError
+                if ($__jpwsReason -is [System.Management.Automation.ErrorRecord]) {
+                    $__jpwsReason = $__jpwsReason.Exception
+                }
+                while ($null -ne $__jpwsReason -and
+                       ($__jpwsReason -is [System.Management.Automation.MethodInvocationException] -or
+                        $__jpwsReason -is [System.Reflection.TargetInvocationException]) -and
+                       $null -ne $__jpwsReason.InnerException) {
+                    $__jpwsReason = $__jpwsReason.InnerException
+                }
+                $__jpwsStdout.WriteLine($__jpwsReason.ToString())
             }
         }
     } catch {
@@ -134,4 +151,5 @@ while (($__jpwsRequest = [System.Console]::In.ReadLine()) -ne $null) {
 
 $__jpwsStdout.Flush()
 $__jpwsStdout.Dispose()
+$__jpwsStdin.Dispose()
 $__jpwsRunspace.Dispose()

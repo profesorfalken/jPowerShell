@@ -1,12 +1,12 @@
 # Changelog
 
-## 4.0.0 (unreleased)
+## 4.0.0 (2026-12-26)
 
 ### Migration from 3.3.1
 
 This is a major release because it changes public response and execution semantics:
 
-- `PowerShellResponse` adds `getCommandStatus()` and distinguishes command failures from incomplete transport responses. `isLastCommandInError()` is deprecated and fails closed for `UNKNOWN`.
+- `PowerShellResponse` adds `getCommandStatus()` (`SUCCESS`, `FAILURE`, `UNKNOWN`). `isError()` still means an incomplete or unreliable response and is now also true when the process dies; `getCommandStatus()` distinguishes a command failure from a transport problem. `isLastCommandInError()` is deprecated and reports true for `UNKNOWN`.
 - Invalid configuration values throw `IllegalArgumentException` and leave previous settings unchanged instead of being logged and partially applied.
 - A missing script normally returns `FAILURE` while keeping the session usable, instead of the previous local error response.
 - Hosting, formatting, buffering, stream ordering and `exit` follow the dedicated runspace semantics documented in README.
@@ -15,6 +15,9 @@ Compatibility clarifications:
 
 - `PowerShellNotAvailableException` was already an unchecked `RuntimeException` in 3.3.1. Its Javadoc was corrected and a `serialVersionUID` was added; its hierarchy did not change.
 - `executeCommandAndChain` retains the original 3.3.1 behavior: only the first callback is used and callback exceptions are logged.
+- `executeCommand(null)` throws `IllegalArgumentException` (3.3.1 sent the text `null`); `executeScript(null)` returns an `UNKNOWN` response (3.3.1 threw `NullPointerException`).
+- A native command that writes to stderr and exits with 0 now yields `FAILURE`; 3.3.1 reported no error.
+- The text of an error in the output keeps the PowerShell message; the `At line:...` position prefix is no longer included.
 
 ### Added
 
@@ -50,18 +53,19 @@ Compatibility clarifications:
 - `FAILURE` uses `HadErrors`, so any captured error can fail a command even if a later statement succeeds.
 - The `exit` keyword is not rewritten. Direct commands can complete with `SUCCESS` and leave the session reusable; an external `.ps1` can produce `FAILURE` according to `HadErrors`. Exit codes are not exposed uniformly by the SDK and are not changed by the library.
 - Actual process termination, such as `[System.Environment]::Exit(7)` or a crash, produces `UNKNOWN` and invalidates the session.
-- Interactive console input is unsupported because stdin is reserved for the protocol. `ReadLine`, `Read-Host`, `ReadKey` and similar commands can time out, return `UNKNOWN` and invalidate the session.
+- Interactive console input is unsupported because stdin is reserved for the protocol. A command that reads stdin (`[Console]::In.ReadLine()`) consumes a protocol request, ends in `timeout`, `error` and `UNKNOWN`, and invalidates the session. `Read-Host` and `ReadKey` return `FAILURE` quickly and leave the session usable. `[Console]::SetIn(...)` does not affect the protocol.
 - Invalid configuration values throw `IllegalArgumentException` and leave previous settings unchanged.
 - A missing script normally returns `FAILURE` while keeping the session usable.
 - `isLastCommandInError()` is deprecated and fails closed for `UNKNOWN`; use `getCommandStatus()` instead.
 - `close()` can cancel an ongoing command without leaking `RejectedExecutionException` or `CancellationException`, and retries temporary-file deletion on later calls. Temporary scripts are registered immediately after creation, including partial scripts. It cannot interrupt an arbitrary user-supplied `BufferedReader`.
 - Windows process-tree cleanup with `taskkill /T /F` is best effort and can be incomplete if the PID is unavailable, the command fails or cleanup is interrupted again. Java 8 cannot guarantee termination of detached child processes on Unix: on timeout and `close()`, only the PowerShell process itself is guaranteed to be terminated.
+- The Windows code page aliases reported by the JVM for Japanese, Korean, Thai and Traditional Chinese (`windows-31j`, `x-windows-949`, `x-windows-874`, `x-windows-950`) are mapped so the console and Java use the same encoding.
 - `maxWait` also bounds the initial `$PID` handshake, so a very small value can make `openSession` fail with a timeout.
 - Only the first handler passed to `executeCommandAndChain` is used, and its exceptions are logged rather than propagated.
 
 ### Validation performed locally
 
-- `mvn clean verify`: 81 tests, 0 failures, 0 errors, 0 skipped.
-- JaCoCo: 83.54% line coverage (528/632) and 70.31% branch coverage (180/256).
+- `mvn clean verify`: 84 tests, 0 failures, 0 errors, 0 skipped.
+- JaCoCo: 83.23% line coverage (551/662) and 70.59% branch coverage (192/272).
 - The automated real-`pwsh` suite includes 1 MB commands/output, concurrent calls, caller interruption, unsupported console input, and direct, nested, function and external-script `exit` semantics.
 

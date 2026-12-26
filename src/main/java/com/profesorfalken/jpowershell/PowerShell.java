@@ -355,7 +355,13 @@ public class PowerShell implements AutoCloseable {
         if (response.isError()) {
             invalidateSession();
         }
-        this.lastCommandStatus = response.getCommandStatus();
+        // Under closeLock so close() cannot be overwritten by a command that was already
+        // running: after close() the status is UNKNOWN, not the result of that command
+        synchronized (closeLock) {
+            if (!this.closed && !this.broken) {
+                this.lastCommandStatus = response.getCommandStatus();
+            }
+        }
         return response;
     }
 
