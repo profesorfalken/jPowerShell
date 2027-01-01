@@ -6,7 +6,14 @@
 
 # jPowerShell
 
-A small Java API for executing PowerShell commands and scripts. It supports one-shot commands and reusable sessions with persistent variables, functions, location and preferences.
+Run PowerShell commands and scripts from Java on Windows, Linux and macOS. It supports one-shot commands and reusable sessions with persistent variables, functions, location and preferences.
+
+## Status
+
+Actively maintained. Latest release: 4.0.0 (December 2026). Java 8+; Windows
+(Windows PowerShell 5.1 by default, or `pwsh`), Linux and macOS (`pwsh`). See
+[Releases](https://github.com/profesorfalken/jPowerShell/releases) and
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -216,6 +223,28 @@ Other changes a 3.3.1 user can notice:
 - `executeCommand(null)` throws `IllegalArgumentException` (3.3.1 sent the text `null` to PowerShell) and `executeScript(null)` returns an `UNKNOWN` response (3.3.1 threw `NullPointerException`).
 - A native command that writes to stderr and exits with 0 now yields `FAILURE`; 3.3.1 reported no error.
 - The text of an error in the output keeps the PowerShell message; the `At line:...` position prefix is no longer included.
+
+## Used by
+
+- [Cisco Crosswork](https://www.cisco.com/c/dam/en_us/about/doing_business/open_source/docs/CrossworkPlatformInfrastructure-topo-infra-700-dockerimages-1724447158.pdf)
+  — its open-source attribution lists jPowerShell 3.0.
+- [Keysight BreakingPoint](https://downloads.ixiacom.com/library/user_guides/breakingpoint/9.35/Keysight_KCOS_3rdPartyLicenses.pdf)
+  — its third-party licenses list jPowerShell 1.9.
+- [ferrumx-windows](https://github.com/eggy03/ferrumx-windows)
+  — a Windows system information wrapper built on jPowerShell.
+- [WMI4Java](https://github.com/profesorfalken/WMI4Java),
+  [jProcesses](https://github.com/profesorfalken/jProcesses) and
+  [jHardware](https://github.com/profesorfalken/jHardware) — depend on it
+  (directly or transitively).
+
+This list only includes projects with public evidence; it is not exhaustive.
+
+## Alternatives
+
+- [JPSE](https://github.com/frimtec/jpse) — API to execute PowerShell commands
+  and scripts from Java (JDK 17+).
+- Invoking `powershell` or `pwsh` directly with `ProcessBuilder` — no session
+  reuse, output framing or timeout handling out of the box.
 
 ## Contributing
 
