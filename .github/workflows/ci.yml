@@ -105,3 +105,17 @@ jobs:
           name: reports-windows-latest-jdk${{ matrix.java }}-pwsh
           path: target/surefire-reports/
           if-no-files-found: error
+
+  example:
+    name: Guide example (Linux, JDK 17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - name: Run the guide example
+        run: mvn -B -ntp -f examples/run-powershell-from-java/pom.xml compile exec:java

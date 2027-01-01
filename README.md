@@ -15,6 +15,11 @@ Actively maintained. Latest release: 4.0.0 (December 2026). Java 8+; Windows
 [Releases](https://github.com/profesorfalken/jPowerShell/releases) and
 [CHANGELOG.md](CHANGELOG.md).
 
+## Guides
+
+- [Run PowerShell commands and scripts from Java](https://profesorfalken.github.io/guides/run-powershell-from-java/)
+  — runnable example in [`examples/run-powershell-from-java`](examples/run-powershell-from-java).
+
 ## Requirements
 
 - Java 8 or newer.
